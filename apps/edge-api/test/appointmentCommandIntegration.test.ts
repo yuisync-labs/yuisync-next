@@ -163,6 +163,26 @@ describe('appointment command policy in workerd', () => {
         })],
       })
 
+      const appointmentTime = '2026-10-15T13:00:00.000Z'
+      const filters: { params: Record<string, string>; includesAppointment: boolean }[] = [
+        { params: {}, includesAppointment: true },
+        { params: { start: appointmentTime }, includesAppointment: true },
+        { params: { end: appointmentTime }, includesAppointment: true },
+        { params: { start: '2026-10-15T13:00:00.001Z' }, includesAppointment: false },
+        { params: { end: '2026-10-15T12:59:59.999Z' }, includesAppointment: false },
+      ]
+      for (const { params, includesAppointment } of filters) {
+        const url = new URL('https://edge.test/api/petshop/appointments')
+        for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value)
+        const response = await handlePetshopAppointmentsApiRequest(new Request(url, {
+          headers: { cookie, 'x-tenant-id': tenantId, 'x-module-id': 'petshop' },
+        }), bindings())
+        expect(response?.status).toBe(200)
+        await expect(response?.json()).resolves.toEqual({
+          appointments: includesAppointment ? [expect.objectContaining({ id: firstBody.data.appointment_id })] : [],
+        })
+      }
+
       const replay = await book(cookie, tenantId, basePayload)
       const replayBody = await replay.json<{ data: { appointment_id: string; idempotent: boolean } }>()
       expect(replay.status).toBe(200)

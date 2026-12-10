@@ -1,5 +1,5 @@
 import { Dog, Cat, Bird, Ghost, Fish, PawPrint } from 'lucide-react'
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { supabase } from '../../lib/supabase'
 import { useModuleCtx } from '../../context/ModuleContext'
 import { useAuthCtx } from '../../context/AuthContext'
@@ -16,6 +16,29 @@ import {
 
 const BASE_SELECT = 'id, module_id, type, name, document, phone, email, address, neighborhood, city, notes, active, details, created_at'
 const CLIENT_PAGE_SIZE = 1000
+const EMPTY_CLIENTS = []
+const petshopClientListeners = new Set()
+const TUTOR_FIELDS = [
+  'owner_name', 'owner_cpf', 'phone', 'email', 'tutor_birth_date', 'owner_address',
+  'address_number', 'address_complement', 'address_reference', 'owner_neighborhood',
+  'owner_city', 'zip_code', 'client_notes',
+]
+
+function publishPetshopClientChange(tenantId, change) {
+  for (const listener of petshopClientListeners) listener(tenantId, change)
+}
+
+function applyPetshopClientChange(clients, { client, petId, tutorId, tutorUpdated }) {
+  if (!client) return clients.filter((pet) => pet.id !== petId && (!tutorId || pet.tutor_group_id !== tutorId))
+  const tutor = tutorUpdated && client.tutor_group_id
+    ? Object.fromEntries(TUTOR_FIELDS.map((field) => [field, client[field]]))
+    : null
+  const updated = clients.map((pet) => {
+    if (pet.id === client.id) return client
+    return tutor && pet.tutor_group_id === client.tutor_group_id ? { ...pet, ...tutor } : pet
+  })
+  return updated.includes(client) ? updated : [client, ...updated]
+}
 
 async function fetchAllClientPages(buildQuery) {
   const rows = []
@@ -173,24 +196,62 @@ async function syncPetRecord(client, moduleId) {
   if (error) throw error
 }
 
-export function useClients() {
-  const [clients, setClients]   = useState([])
+export function useClients({ syncPetshopDirectory = false } = {}) {
+  const [directory, setDirectory] = useState(null)
   const [loading, setLoading]   = useState(false)
   const [error, setError]       = useState(null)
   const { activeModuleId }      = useModuleCtx()
   const { activeTenantId }      = useAuthCtx()
+  const scope = JSON.stringify([activeTenantId, activeModuleId])
+  const activeScope = useRef(scope)
+  const pendingLoad = useRef(null)
+  const clients = directory?.scope === scope ? directory.clients : EMPTY_CLIENTS
+
+  useEffect(() => {
+    activeScope.current = scope
+    return () => {
+      activeScope.current = null
+      pendingLoad.current = null
+    }
+  }, [scope])
+
+  const setClients = useCallback((update) => {
+    if (activeScope.current !== scope) return
+    setDirectory((current) => ({
+      scope,
+      clients: typeof update === 'function'
+        ? update(current?.scope === scope ? current.clients : EMPTY_CLIENTS)
+        : update,
+    }))
+  }, [scope])
+
+  useEffect(() => {
+    if (!syncPetshopDirectory || activeModuleId !== 'petshop' || !activeTenantId) return
+    const syncClients = (tenantId, change) => {
+      if (tenantId !== activeTenantId) return
+      pendingLoad.current?.changes.push(change)
+      setClients((current) => applyPetshopClientChange(current, change))
+    }
+    petshopClientListeners.add(syncClients)
+    return () => { petshopClientListeners.delete(syncClients) }
+  }, [activeModuleId, activeTenantId, setClients, syncPetshopDirectory])
 
   const load = useCallback(async (search = '') => {
-    if (!activeModuleId) return
+    if (!activeModuleId || activeScope.current !== scope) return
+    const loadRequest = { changes: [] }
+    pendingLoad.current = loadRequest
     setLoading(true); setError(null)
     try {
       if (activeModuleId === 'petshop') {
-        setClients(await listClientPetsCommand({
+        const rows = await listClientPetsCommand({
           tenantId: activeTenantId,
           moduleId: activeModuleId,
           search: sanitizeSearch(search),
           allPages: true,
-        }))
+        })
+        if (pendingLoad.current === loadRequest) {
+          setClients(loadRequest.changes.reduce(applyPetshopClientChange, rows))
+        }
         return
       }
 
@@ -213,13 +274,16 @@ export function useClients() {
       }
 
       if (response.error) throw response.error
-      setClients((response.data || []).map(mapClientToPet))
+      if (pendingLoad.current === loadRequest) setClients((response.data || []).map(mapClientToPet))
     } catch (e) {
-      setError(e.message)
+      if (pendingLoad.current === loadRequest) setError(e.message)
     } finally {
-      setLoading(false)
+      if (pendingLoad.current === loadRequest) {
+        pendingLoad.current = null
+        setLoading(false)
+      }
     }
-  }, [activeModuleId, activeTenantId])
+  }, [activeModuleId, activeTenantId, scope, setClients])
 
   const search = useCallback(async (searchTerm = '', options = {}) => {
     if (!activeModuleId || !activeTenantId) return []
@@ -281,6 +345,7 @@ export function useClients() {
     if (activeModuleId === 'petshop') {
       const newPet = await createClientPetCommand({ tenantId: activeTenantId, moduleId: activeModuleId, payload })
       setClients(prev => [newPet, ...prev])
+      publishPetshopClientChange(activeTenantId, { client: newPet })
       return newPet
     }
 
@@ -299,13 +364,14 @@ export function useClients() {
     await syncPetRecord(newPet, activeModuleId)
     setClients(prev => [newPet, ...prev])
     return newPet
-  }, [activeModuleId, activeTenantId])
+  }, [activeModuleId, activeTenantId, setClients])
 
   const update = useCallback(async (id, payload) => {
     if (!activeTenantId) throw new Error('Selecione uma empresa ativa antes de salvar o cliente.')
     if (activeModuleId === 'petshop') {
       const updatedPet = await updateClientPetCommand({ tenantId: activeTenantId, moduleId: activeModuleId, id, payload })
       setClients(prev => prev.map(p => p.id === id ? updatedPet : p))
+      publishPetshopClientChange(activeTenantId, { client: updatedPet, tutorUpdated: true })
       return updatedPet
     }
 
@@ -331,12 +397,13 @@ export function useClients() {
     await syncPetRecord(updatedPet, activeModuleId)
     setClients(prev => prev.map(p => p.id === id ? updatedPet : p))
     return updatedPet
-  }, [activeModuleId, activeTenantId])
+  }, [activeModuleId, activeTenantId, setClients])
 
   const remove = useCallback(async (id) => {
     if (activeModuleId === 'petshop') {
       await removeClientPetCommand({ tenantId: activeTenantId, moduleId: activeModuleId, id })
       setClients(prev => prev.filter(p => p.id !== id))
+      publishPetshopClientChange(activeTenantId, { petId: id })
       return
     }
 
@@ -348,12 +415,13 @@ export function useClients() {
 
     if (error) throw error
     setClients(prev => prev.filter(p => p.id !== id))
-  }, [activeModuleId, activeTenantId])
+  }, [activeModuleId, activeTenantId, setClients])
 
   const removeTutor = useCallback(async (id) => {
     const result = await removeTutorCommand({ tenantId: activeTenantId, moduleId: activeModuleId, id })
     setClients(prev => prev.filter(p => p.tutor_group_id !== result.client_id && p.id !== id))
-  }, [activeModuleId, activeTenantId])
+    if (activeModuleId === 'petshop') publishPetshopClientChange(activeTenantId, { petId: id, tutorId: result.client_id })
+  }, [activeModuleId, activeTenantId, setClients])
 
   const speciesIcon = (s) => ({
     dog:Dog, cat:Cat, bird:Bird, rabbit:Ghost, fish:Fish, other:PawPrint

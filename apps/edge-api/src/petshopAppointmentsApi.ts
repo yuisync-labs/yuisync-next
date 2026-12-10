@@ -254,28 +254,37 @@ async function readAppointments(request: Request, bindings: Bindings, appointmen
     : 500
   const orderDirection = url.searchParams.get('sort') === 'desc' ? 'DESC' : 'ASC'
 
+  const dateFilters: string[] = []
+  const dateParams: number[] = []
+  if (start !== null) {
+    dateFilters.push('AND a.scheduled_at_ms >= ?')
+    dateParams.push(start)
+  }
+  if (end !== null) {
+    dateFilters.push('AND a.scheduled_at_ms <= ?')
+    dateParams.push(end)
+  }
+
   const statement = bindings.DB!.prepare(`${APPOINTMENT_READ_SQL}
     WHERE a.tenant_id=?1 AND a.module_id=?2
       AND (?3 IS NULL OR a.id=?3)
-      AND (?4 IS NULL OR a.scheduled_at_ms>=?4)
-      AND (?5 IS NULL OR a.scheduled_at_ms<=?5)
-      AND (?6 IS NULL OR a.status=?6)
-      AND (?7 IS NULL OR a.employee_id=?7 OR a.groomer_id=?7 OR a.responsible_staff_key=?7)
-      AND (?8 IS NULL OR EXISTS(SELECT 1 FROM appointment_services sx
-        WHERE sx.tenant_id=a.tenant_id AND sx.module_id=a.module_id AND sx.appointment_id=a.id AND sx.service_code=?8))
-      AND (?9 IS NULL OR a.client_id=?9)
+      AND (?4 IS NULL OR a.status=?4)
+      AND (?5 IS NULL OR a.employee_id=?5 OR a.groomer_id=?5 OR a.responsible_staff_key=?5)
+      AND (?6 IS NULL OR EXISTS(SELECT 1 FROM appointment_services sx
+        WHERE sx.tenant_id=a.tenant_id AND sx.module_id=a.module_id AND sx.appointment_id=a.id AND sx.service_code=?6))
+      AND (?7 IS NULL OR a.client_id=?7)
+      ${dateFilters.join('\n      ')}
     ORDER BY a.scheduled_at_ms ${orderDirection},a.id ${orderDirection}
-    LIMIT ?10
+    LIMIT ?
   `).bind(
     scope.tenantId,
     scope.moduleId,
     appointmentId || null,
-    start,
-    end,
     status,
     employeeId,
     serviceType,
     clientId,
+    ...dateParams,
     appointmentId ? 1 : listLimit,
   )
   const result = await statement.all<AppointmentReadRow>()
