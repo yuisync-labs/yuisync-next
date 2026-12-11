@@ -81,6 +81,13 @@ const normalizeServiceType = (type = '') =>
 const compactText = (value = '') => normalizeServiceType(value).trim()
 const safeLower = (value = '') => compactText(value)
 
+function filterTutorGroups(groups, query) {
+  if (!query) return groups.slice(0, 8)
+  return groups.filter((group) => group.pets.some((pet) => safeLower([
+    pet.pet_name, pet.owner_name, pet.phone, pet.email, pet.breed, pet.species,
+  ].filter(Boolean).join(' ')).includes(query))).slice(0, 8)
+}
+
 const getAppointmentServiceGroup = (appointment, services = SERVICES) =>
   appointmentServiceGroup(
     typeof appointment === 'object' ? appointment : { service_type: appointment },
@@ -423,9 +430,8 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
   const [err, setErr] = useState('')
   const [clientPickerOpen, setClientPickerOpen] = useState(() => !form.pet_id)
   const [selectedClient, setSelectedClient] = useState(() => appt?.pets || null)
-  const [remotePets, setRemotePets] = useState([])
+  const [remoteSearch, setRemoteSearch] = useState(null)
   const [pendingTutorPets, setPendingTutorPets] = useState([])
-  const [searchingClients, setSearchingClients] = useState(false)
   const [serviceSearch, setServiceSearch] = useState('')
   const [servicePickerOpen, setServicePickerOpen] = useState(false)
   const [durationOverride, setDurationOverride] = useState(() => isEdit && appt?.duration_min ? String(appt.duration_min) : '')
@@ -433,12 +439,16 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
   const clientSearchRef = useRef(null)
   const servicePickerRef = useRef(null)
   const serviceSearchRef = useRef(null)
-  const searchRequestRef = useRef(0)
   const petNotesDefaultRef = useRef(isEdit ? String(appt?.notes || '') : '')
 
   const set = (key, value) => setForm((current) => ({ ...current, [key]: value }))
-  const petSearch = form.pet_search || ''
+  const petSearch = (form.pet_search || '').trim()
   const deferredPetSearch = useDeferredValue(petSearch)
+  const currentRemoteSearch = remoteSearch?.query === petSearch && remoteSearch.source === onSearchClients
+    ? remoteSearch
+    : null
+  const remotePets = currentRemoteSearch?.pets
+  const searchingClients = currentRemoteSearch?.loading
   const activeSubscriptions = useMemo(
     () => activeSubscriptionsForClient(subscriptions, form.pet_id),
     [subscriptions, form.pet_id],
@@ -499,21 +509,14 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
         return String(left.label || '').localeCompare(String(right.label || ''), 'pt-BR')
       })
   }, [serviceOptions, form.service_codes, serviceSearch, packageServiceCodes])
+  const localTutorGroups = useMemo(() => groupPetsByTutor(pets), [pets])
+  const query = safeLower(deferredPetSearch)
+  const localMatches = useMemo(() => filterTutorGroups(localTutorGroups, query), [localTutorGroups, query])
   const filteredTutorGroups = useMemo(() => {
-    const query = safeLower(deferredPetSearch)
-    const unique = new Map()
-    ;[...(pets || []), ...remotePets].forEach((pet) => unique.set(pet.id, pet))
-    return groupPetsByTutor([...unique.values()])
-      .filter((group) => !query || group.pets.some((pet) => safeLower([
-        pet.pet_name,
-        pet.owner_name,
-        pet.phone,
-        pet.email,
-        pet.breed,
-        pet.species,
-      ].filter(Boolean).join(' ')).includes(query)))
-      .slice(0, 8)
-  }, [pets, remotePets, deferredPetSearch])
+    if (!remotePets?.length) return localMatches
+    const unique = new Map([...(pets || []), ...remotePets].map((pet) => [pet.id, pet]))
+    return filterTutorGroups(groupPetsByTutor([...unique.values()]), query)
+  }, [localMatches, pets, remotePets, query])
   const selectedPet = useMemo(() => (
     (selectedClient?.id === form.pet_id ? selectedClient : null)
     || (pets || []).find((pet) => pet.id === form.pet_id)
@@ -535,35 +538,36 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
   const selectedTutorPets = useMemo(() => {
     if (!form.pet_id) return []
     const unique = new Map()
-    ;[...(pets || []), ...remotePets, selectedClient].filter(Boolean).forEach((pet) => unique.set(pet.id, pet))
+    ;[...(pets || []), ...(remotePets || []), selectedClient].filter(Boolean).forEach((pet) => unique.set(pet.id, pet))
     const group = groupPetsByTutor([...unique.values()]).find((item) => item.pets.some((pet) => pet.id === form.pet_id))
     return group?.pets || []
   }, [pets, remotePets, selectedClient, form.pet_id])
 
   useEffect(() => {
-    const query = petSearch.trim()
-    if (!onSearchClients || query.length < 2) {
-      searchRequestRef.current += 1
-      setRemotePets([])
-      setSearchingClients(false)
-      return undefined
+    if (!clientPickerOpen || !onSearchClients || petSearch.length < 2 || deferredPetSearch !== petSearch || localMatches.length) {
+      setRemoteSearch(null)
+      return
     }
 
-    const requestId = ++searchRequestRef.current
+    const search = { query: petSearch, source: onSearchClients }
+    setRemoteSearch({ ...search, loading: true })
+    let active = true
     const timer = setTimeout(async () => {
-      setSearchingClients(true)
       try {
-        const results = await onSearchClients(query, { limit: 20 })
-        if (searchRequestRef.current === requestId) setRemotePets(results || [])
+        const results = await onSearchClients(petSearch, { limit: 20 })
+        if (active) setRemoteSearch({ ...search, pets: results || [] })
       } catch (searchError) {
-        if (searchRequestRef.current === requestId) console.warn('Falha ao buscar clientes da agenda:', searchError)
-      } finally {
-        if (searchRequestRef.current === requestId) setSearchingClients(false)
+        if (!active) return
+        setRemoteSearch(null)
+        console.warn('Falha ao buscar clientes da agenda:', searchError)
       }
-    }, 120)
+    }, 350)
 
-    return () => clearTimeout(timer)
-  }, [petSearch, onSearchClients])
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [clientPickerOpen, deferredPetSearch, localMatches.length, onSearchClients, petSearch])
 
   useEffect(() => {
     if (!clientPickerOpen && !servicePickerOpen) return undefined
@@ -1563,7 +1567,7 @@ export function AgendaTimelineView({
 export default function AgendaPage({ setPage, agendaPeriod: controlledAgendaPeriod, onAgendaPeriodChange }) {
   const { appointments, loading, load, create, update, updateStatus, remove, serviceLabel: legacyServiceLabel, statusBadge } =
     useAppointments()
-  const { clients: pets, load: loadPets, search: searchPets } = useClients()
+  const { clients: pets, load: loadPets, search: searchPets } = useClients({ syncPetshopDirectory: true })
   const { loadPetshopServices } = usePetshopAdvanced()
   const { loadSubscriptions } = useCatalogPlans()
   const { storeSettings } = useAuthCtx()
