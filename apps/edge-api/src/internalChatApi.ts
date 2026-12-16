@@ -1,4 +1,5 @@
 import { museTestSession,type MuseBindings } from './luna/museProtocol'
+import { museProbeAllowed,probeMuseTransport } from './luna/museBridge'
 import type { LunaConversationDurableObject } from './luna/conversationDurableObject'
 import { authorizeOperation } from './operationAuthorization'
 import { getBetterAuthSession, type BetterAuthRuntimeBindings } from './auth/betterAuthRuntime'
@@ -35,10 +36,12 @@ export async function searchInternalChatProducts(db: D1Database, tenantId: strin
 // routing, raw LLM response, or WhatsApp provider is exposed here.
 export async function handleInternalChatApiRequest(request: Request, env: Bindings): Promise<Response | null> {
   const url = new URL(request.url), statusMatch = /^\/api\/chat\/turns\/(latest|[a-f0-9]{64})$/.exec(url.pathname)
+  const museProbe=url.pathname==='/api/chat/muse-probe'
   const resume=url.pathname==='/api/chat/automation/resume'
-  if (url.pathname !== '/api/chat/respond' && !statusMatch&&!resume) return null
+  if (url.pathname !== '/api/chat/respond' && !statusMatch&&!resume&&!museProbe) return null
   if (request.method !== (statusMatch ? 'GET' : 'POST')) return json({code: 'METHOD_NOT_ALLOWED'}, 405)
   const think = ['local','staging'].includes(env.APP_ENV??'') && env.LUNA_RUNTIME === 'think'
+  if(museProbe&&env.APP_ENV!=='staging')return json({code:'NOT_FOUND'},404)
   if(resume&&!think)return json({code:'NOT_FOUND'},404)
   if ((!think && env.APP_ENV !== 'staging') || env.LUNA_INTERNAL_CHAT_ENABLED !== 'true') return json({code: 'LUNA_INTERNAL_CHAT_DISABLED'}, 404)
   const auth = await authorizeOperation(request, env, 'operational')
@@ -56,11 +59,20 @@ export async function handleInternalChatApiRequest(request: Request, env: Bindin
   const sessionId = statusMatch ? url.searchParams.get('sessionId') : body.sessionId
   const message = typeof body.message === 'string' ? body.message.trim() : ''
   // Stable IDs are mandatory: a network retry cannot create another turn.
-  if (!identifier(sessionId) || (!statusMatch&&!resume && (!identifier(body.clientMessageId) || !message || message.length > 4000))) return json({code: 'INVALID_CHAT_REQUEST'}, 400)
+  if (!identifier(sessionId) || (!statusMatch&&!resume&&!museProbe && (!identifier(body.clientMessageId) || !message || message.length > 4000))) return json({code: 'INVALID_CHAT_REQUEST'}, 400)
   const thread = await env.DB!.prepare(`SELECT status,channel,external_thread_id FROM chat_threads WHERE tenant_id=?1 AND module_id=?2 AND id=?3 LIMIT 1`).bind(tenantId, moduleId, sessionId).first<{status: string; channel: string; external_thread_id: string}>()
   if (!thread) return json({code: 'CHAT_NOT_FOUND'}, 404)
   const phone = (thread.external_thread_id ?? '').replace(/\D/g, '')
   const museTest = moduleId==='petshop' && thread.channel==='internal' && museTestSession(env,{tenantId,conversationId:sessionId,customerAddress:phone,phoneNumberId:'internal-no-whatsapp'})
+  if(museProbe){
+    const ctx={tenantId,conversationId:sessionId,customerAddress:phone,phoneNumberId:'internal-no-whatsapp'}
+    if(!museTest||thread.status!=='open'||!museProbeAllowed(env,ctx)||!env.LUNA_AGENT)return json({code:'PROBE_NOT_ALLOWED'},403)
+    const instance=env.LUNA_AGENT.get(env.LUNA_AGENT.idFromName(`${tenantId}:${moduleId}:${sessionId}`))
+    const worker=await probeMuseTransport(env,ctx)
+    const response=await instance.fetch(new Request('https://luna.internal/muse/probe',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(ctx)}))
+    const durableObject=await response.json()
+    return json({worker,durableObject,durableObjectStatus:response.status})
+  }
   if(think&&!museTest&&env.APP_ENV==='staging'&&!String(env.LUNA_THINK_TENANT_IDS??'').split(',').includes(tenantId))return json({code:'LUNA_STAGING_TENANT_DISABLED'},403)
   if(!museTest&&!namespace)return json({code:'LUNA_NATIVE_AGENT_NOT_CONFIGURED'},503)
   if(resume){

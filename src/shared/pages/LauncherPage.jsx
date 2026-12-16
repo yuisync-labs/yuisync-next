@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { prepareMuseQaChat } from '../../lib/api'
+import { prepareMuseQaChat, probeMuseQaTransport } from '../../lib/api'
 import { MODULES } from '../../config/modules'
 import { useAuthCtx } from '../../context/AuthContext'
 import { useNavigate } from 'react-router-dom'
@@ -13,8 +13,18 @@ export default function LauncherPage() {
   const navigate = useNavigate()
   const [qaBusy, setQaBusy] = useState(false)
   const [qaResult, setQaResult] = useState(null)
+  const [qaProbe, setQaProbe] = useState(null)
   const [qaError, setQaError] = useState('')
   const qaEnabled = window.location.origin === 'https://yuisync-edge-api-staging.gabrielboalento3004.workers.dev' && (profile?.role === 'admin' || tenants.some(t => ['owner','admin'].includes(t.role)))
+  async function runMuseProbe() {
+    if (!qaEnabled || qaBusy) return
+    const synthetic = tenants.find(t => t.name === 'Muse QA - synthetic' && t.id === activeTenantId)
+    if (!synthetic) {setQaError('Selecione o tenant sintético primeiro.');return}
+    setQaBusy(true);setQaError('');setQaProbe(null)
+    try {setQaProbe(await probeMuseQaTransport(synthetic.id))}
+    catch (error) {setQaError(error instanceof Error ? error.message : 'Falha na sondagem.')}
+    finally {setQaBusy(false)}
+  }
   async function provisionMuseQA() {
     if (!qaEnabled || qaBusy || qaResult) return
     setQaBusy(true); setQaError('')
@@ -114,6 +124,8 @@ export default function LauncherPage() {
             <h2 className="font-bold text-white">Muse QA · staging</h2>
             <p className="mt-2 text-sm text-muted">Cria uma empresa sintética separada e duas conversas internas. Não envia mensagens ao WhatsApp.</p>
             <button type="button" onClick={provisionMuseQA} disabled={qaBusy || !!qaResult} className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-white disabled:opacity-50">{qaBusy ? 'Preparando...' : 'Provisionar tenant e chats internos'}</button>
+            <button type="button" onClick={runMuseProbe} disabled={qaBusy || !tenants.some(t => t.name === 'Muse QA - synthetic' && t.id === activeTenantId)} className="ml-2 mt-4 rounded-lg border border-white/20 px-4 py-2 text-white disabled:opacity-50">Testar transporte Muse (sem turno)</button>
+            {qaProbe && <pre className="mt-3 overflow-auto text-xs text-white" aria-label="Diagnóstico de transporte Muse">{JSON.stringify(qaProbe,null,2)}</pre>}
             {qaError && <p role="alert" className="mt-3 text-red-400">{qaError}</p>}
             {qaResult && <pre className="mt-3 overflow-auto text-xs text-white" aria-label="Identificadores sintéticos">{JSON.stringify(qaResult,null,2)}</pre>}
           </section>

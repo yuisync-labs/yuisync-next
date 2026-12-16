@@ -1,5 +1,6 @@
 import type { LunaExecutionContext, LunaProviderResponse, MuseStepReceipt } from './contracts'
 import { explicitConfirmation, museConfirmationReferences } from './commitProposal'
+import { GroqProviderError } from './providers/groqProvider'
 import { FINISH_TURN } from './finishTurn'
 import { matchesToolSchema } from './toolSchema'
 import { museTenant,museSelected,museTimeoutMs,parseMuseReply,json,uuid,identifier,secureEqual,isRecord,type MuseBindings,type MuseInput,type MuseResponse,type Confirmation } from './museProtocol'
@@ -19,6 +20,30 @@ export function safeMuseHookError(error:unknown,key:string,messages:MuseInput['m
     || messages.some(m=>typeof m.content==='string'&&m.content.length>0&&message.includes(m.content)))
     return {errorName:name,errorMessage:'[redacted: possible request content]'}
   return {errorName:name,errorMessage:message.replace(/[\r\n\t]/g,' ').slice(0,300)}
+}
+const STAGING_MUSE_HOOK='https://muse-bridge-hook-staging.gabrielboalento3004.workers.dev/hook'
+type ProbeScope=Pick<LunaExecutionContext,'tenantId'|'conversationId'|'customerAddress'|'phoneNumberId'>
+export function museProbeAllowed(env:MuseBindings,ctx:ProbeScope):boolean{
+  // Strict synthetic session, exact target, no real conversations or arbitrary hosts.
+  return ctx.conversationId==='muse-qa-agent'&&ctx.customerAddress==='000000000001'&&
+    museSelected(env,ctx)&&museTenant(env,ctx.tenantId)?.hook===STAGING_MUSE_HOOK
+}
+export async function probeMuseTransport(env:MuseBindings,ctx:ProbeScope){
+  const config=museTenant(env,ctx.tenantId)
+  if(!config||!museProbeAllowed(env,ctx))return {ok:false,code:'PROBE_NOT_ALLOWED'}
+  const bindingPresent=!!env.MUSE_HOOK,bindingFetchAvailable=typeof env.MUSE_HOOK?.fetch==='function'
+  const probeId=crypto.randomUUID(),started=Date.now()
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),5000)
+  const diagnostics={probeId,bindingPresent,bindingFetchAvailable,transport:'service_binding',method:'POST',path:'/hook'}
+  try{
+    if(!bindingFetchAvailable)throw Error('MUSE_HOOK_BINDING_MISSING')
+    // Intentionally invalid protocol version; never a valid step or callback.
+    const response=await env.MUSE_HOOK!.fetch(STAGING_MUSE_HOOK,{method:'POST',redirect:'error',signal:controller.signal,headers:{'content-type':'application/json','authorization':'Bearer '+config.key},body:JSON.stringify({version:0,tenantId:ctx.tenantId,conversationId:ctx.conversationId,stepId:probeId})})
+    const status=response.status
+    await response.body?.cancel()
+    return {...diagnostics,ok:status===400||status===422,status,durationMs:Date.now()-started}
+  }catch(error){return {...diagnostics,ok:false,...safeMuseHookError(error,config.key,[]),durationMs:Date.now()-started}}
+  finally{clearTimeout(timeout);controller.abort()}
 }
 type Pending={tenant:string;conversation:string;accept(kind:'tool'|'response',body:unknown):boolean}
 export class MuseStepBroker {
@@ -69,7 +94,7 @@ export class MuseStepBroker {
         const init:RequestInit={method:'POST',redirect:'error',signal:controller.signal,headers:{'content-type':'application/json','authorization':'Bearer '+config.key},body:JSON.stringify(packet)}
         // This same-account workers.dev target must use the private staging binding.
         // A missing/rejected binding fails to Luna, never retries by public fetch.
-        const boundHook=config.hook==='https://muse-bridge-hook-staging.gabrielboalento3004.workers.dev/hook'
+        const boundHook=config.hook===STAGING_MUSE_HOOK
         const transport=boundHook?'service_binding':'https'
         const bindingPresent=!!env.MUSE_HOOK
         const bindingFetchAvailable=typeof env.MUSE_HOOK?.fetch==='function'
@@ -145,7 +170,10 @@ export function withMuse(fallback:Provider,env:MuseBindings,db:D1Database,ctx:Lu
       }
     }else if(!fellBack){fellBack=true;reason='step_limit';logFallback()}
     // Continue the same journal/SDK turn, preserving all tool/commit receipts.
-    return {...await fallback.complete(input),museStep:receipt('fallback')}
+    try{return {...await fallback.complete(input),museStep:receipt('fallback')}}catch(error){
+      if(error instanceof GroqProviderError)console.info('muse.fallback.provider_error',{tenantId:ctx.tenantId,traceId:ctx.traceId,code:error.code,diagnostic:error.diagnostic})
+      throw error
+    }
   }}
 }
 
