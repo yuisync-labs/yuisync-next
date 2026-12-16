@@ -2,11 +2,6 @@ name: Edge staging deploy
 # Branch-only workflow: no migrations, direct D1 SQL, or remote fixture scans.
 on:
   workflow_dispatch:
-    inputs:
-      types_only:
-        description: 'Generate Wrangler types diff only (no deploy)'
-        type: boolean
-        default: false
 permissions:
   contents: read
   deployments: write
@@ -27,33 +22,7 @@ jobs:
           cache: npm
           package-manager-cache: false
       - run: npm ci
-      - name: Generate Wrangler type diff
-        if: inputs.types_only
+      - name: Generate Wrangler type diff (no deploy)
         run: |
           npm run types --workspace @yuisync/edge-api
           git diff -- apps/edge-api/worker-configuration.d.ts
-      - name: Local checks and dry run only
-        if: ${{ !inputs.types_only }}
-        run: npm run edge:check && npm run typecheck
-      - name: Deploy only staging, Muse disabled
-        if: ${{ !inputs.types_only }}
-        working-directory: apps/edge-api
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          test "$GITHUB_REF" = "refs/heads/staging/muse-agent-bridge"
-          test -n "$CLOUDFLARE_API_TOKEN"
-          test -n "$CLOUDFLARE_ACCOUNT_ID"
-          npx wrangler deploy --env staging --keep-vars \
-            --var "RELEASE_SHA:$GITHUB_SHA" \
-            --var "LUNA_ENABLED:false" \
-            --var "MUSE_ENABLED:false" \
-            --var "MUSE_TIMEOUT_MS:60000" \
-            --var "MUSE_DAILY_TOKENS:60000" \
-            --var "MUSE_CALLBACK_ORIGIN:https://yuisync-edge-api-staging.gabrielboalento3004.workers.dev"
-      - name: Record release
-        if: ${{ !inputs.types_only }}
-        run: |
-          echo "Staging-only deployment: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-          echo "Muse disabled; WhatsApp disabled; no remote D1 commands." >> "$GITHUB_STEP_SUMMARY"
