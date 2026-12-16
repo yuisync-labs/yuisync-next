@@ -37,6 +37,7 @@ export async function searchInternalChatProducts(db: D1Database, tenantId: strin
 export async function handleInternalChatApiRequest(request: Request, env: Bindings): Promise<Response | null> {
   const url = new URL(request.url), statusMatch = /^\/api\/chat\/turns\/(latest|[a-f0-9]{64})$/.exec(url.pathname)
   const museProbe=url.pathname==='/api/chat/muse-probe'
+  const museRecovery=museProbe&&url.searchParams.get('action')==='reconcile-smoke'
   const resume=url.pathname==='/api/chat/automation/resume'
   if (url.pathname !== '/api/chat/respond' && !statusMatch&&!resume&&!museProbe) return null
   if (request.method !== (statusMatch ? 'GET' : 'POST')) return json({code: 'METHOD_NOT_ALLOWED'}, 405)
@@ -68,6 +69,10 @@ export async function handleInternalChatApiRequest(request: Request, env: Bindin
     const ctx={tenantId,conversationId:sessionId,customerAddress:phone,phoneNumberId:'internal-no-whatsapp'}
     if(!museTest||thread.status!=='open'||!museProbeAllowed(env,ctx)||!env.LUNA_AGENT)return json({code:'PROBE_NOT_ALLOWED'},403)
     const instance=env.LUNA_AGENT.get(env.LUNA_AGENT.idFromName(`${tenantId}:${moduleId}:${sessionId}`))
+    if(museRecovery){
+      const result=await instance.fetch(new Request('https://luna.internal/muse/reconcile-smoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(ctx)}))
+      return json(await result.json(),result.status)
+    }
     const worker=await probeMuseTransport(env,ctx)
     const response=await instance.fetch(new Request('https://luna.internal/muse/probe',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(ctx)}))
     const durableObject=await response.json()

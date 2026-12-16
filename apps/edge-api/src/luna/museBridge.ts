@@ -38,7 +38,9 @@ export async function probeMuseTransport(env:MuseBindings,ctx:ProbeScope){
   try{
     if(!bindingFetchAvailable)throw Error('MUSE_HOOK_BINDING_MISSING')
     // Intentionally invalid protocol version; never a valid step or callback.
-    const response=await env.MUSE_HOOK!.fetch(STAGING_MUSE_HOOK,{method:'POST',redirect:'error',signal:controller.signal,headers:{'content-type':'application/json','authorization':'Bearer '+config.key},body:JSON.stringify({version:0,tenantId:ctx.tenantId,conversationId:ctx.conversationId,stepId:probeId})})
+    // Cloudflare's staging compatibility date does not support redirect:'error'.
+    // Manual redirects are not followed, so Bearer is never forwarded.
+    const response=await env.MUSE_HOOK!.fetch(STAGING_MUSE_HOOK,{method:'POST',redirect:'manual',signal:controller.signal,headers:{'content-type':'application/json','authorization':'Bearer '+config.key},body:JSON.stringify({version:0,tenantId:ctx.tenantId,conversationId:ctx.conversationId,stepId:probeId})})
     const status=response.status
     await response.body?.cancel()
     return {...diagnostics,ok:status===400||status===422,status,durationMs:Date.now()-started}
@@ -91,7 +93,7 @@ export class MuseStepBroker {
           if(parsed.toolCalls.some(c=>!matchesToolSchema(JSON.parse(c.function.arguments),c.function.name==='finish_turn'?FINISH_TURN.parameters:tools.find(t=>t.name===c.function.name)!.parameters)))return false
           resolve(parsed);return true
         }})
-        const init:RequestInit={method:'POST',redirect:'error',signal:controller.signal,headers:{'content-type':'application/json','authorization':'Bearer '+config.key},body:JSON.stringify(packet)}
+        const init:RequestInit={method:'POST',redirect:'manual',signal:controller.signal,headers:{'content-type':'application/json','authorization':'Bearer '+config.key},body:JSON.stringify(packet)}
         // This same-account workers.dev target must use the private staging binding.
         // A missing/rejected binding fails to Luna, never retries by public fetch.
         const boundHook=config.hook===STAGING_MUSE_HOOK

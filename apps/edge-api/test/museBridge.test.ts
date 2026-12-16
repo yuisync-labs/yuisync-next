@@ -26,7 +26,7 @@ describe('Muse asynchronous broker',()=>{
   const hook='https://muse-bridge-hook-staging.gabrielboalento3004.workers.dev/hook'
   const cfg=JSON.parse(env.MUSE_TENANTS_JSON!);cfg.tenant.hook=hook
   const privateFetch=vi.fn(async(url:string,init:RequestInit)=>{
-   expect(url).toBe(hook);expect(init.method).toBe('POST')
+   expect(url).toBe(hook);expect(init.method).toBe('POST');expect(init.redirect).toBe('manual')
    expect(new Headers(init.headers).get('authorization')).toBe('Bearer '+'x'.repeat(32))
    const packet=JSON.parse(String(init.body))
    expect(packet.callbacks.response).toBe('https://staging.example.com/api/internal/muse/response')
@@ -40,6 +40,9 @@ describe('Muse asynchronous broker',()=>{
   const rejected=vi.fn(async()=>new Response(null,{status:403}))
   await expect(new MuseStepBroker().step({...settings,MUSE_HOOK:{fetch:rejected} as unknown as Fetcher},ctx,input,[],Date.now()+1000)).rejects.toThrow('MUSE_HOOK_REJECTED')
   expect(rejected).toHaveBeenCalledTimes(1);expect(publicFetch).not.toHaveBeenCalled()
+  const redirected=vi.fn(async()=>new Response(null,{status:302,headers:{location:'https://untrusted.example/hook'}}))
+  await expect(new MuseStepBroker().step({...settings,MUSE_HOOK:{fetch:redirected} as unknown as Fetcher},ctx,input,[],Date.now()+1000)).rejects.toThrow('MUSE_HOOK_REJECTED')
+  expect(redirected).toHaveBeenCalledTimes(1);expect(publicFetch).not.toHaveBeenCalled()
  })
  it('records sanitized exception and distinguishes missing from rejecting service binding',async()=>{
   const hook='https://muse-bridge-hook-staging.gabrielboalento3004.workers.dev/hook'
@@ -59,7 +62,7 @@ describe('Muse asynchronous broker',()=>{
   cfg.tenant.conversations=['muse-qa-agent'];cfg.tenant.phones=['000000000001']
   const scope={...ctx,conversationId:'muse-qa-agent',customerAddress:'000000000001'}
   const fetchProbe=vi.fn(async(url:string,init:RequestInit)=>{
-   expect(url).toBe(cfg.tenant.hook)
+   expect(url).toBe(cfg.tenant.hook);expect(init.redirect).toBe('manual')
    expect(new Headers(init.headers).get('authorization')).toBe('Bearer '+cfg.tenant.key)
    expect(JSON.parse(String(init.body))).toMatchObject({version:0,conversationId:'muse-qa-agent',tenantId:'tenant'})
    expect(JSON.parse(String(init.body))).not.toHaveProperty('messages')

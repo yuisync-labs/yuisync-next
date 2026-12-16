@@ -14,6 +14,7 @@ import { durableTurnQueue,type DurableTurnJob } from './durableTurnQueue'
 import { hashCanonicalJson } from './canonicalJson'
 import { executeLunaPlaygroundJob,type LunaPlaygroundJob } from './playgroundTurn'
 import { MuseStepBroker, withMuse, museConversationActive, probeMuseTransport, museProbeAllowed } from './museBridge'
+import { reconcileSyntheticMuseSmoke } from './syntheticMuseSmokeRecovery'
 import { identifier,isRecord,type MuseBindings } from './museProtocol'
 import { executeInternalChatJob, type InternalChatJob, type NativeLunaBindings } from './internalChatTurn'
 import { lunaJournalConfiguration } from './providers/providerFactory'
@@ -166,11 +167,15 @@ export class LunaConversationDurableObject extends DurableObject<EdgeEnv> {
     let body: unknown
     try { body = await request.json() } catch { return Response.json({ code: 'INVALID_JSON' }, { status: 400 }) }
     try {
-      if(path==='/muse/probe'){
+      if(path==='/muse/probe'||path==='/muse/reconcile-smoke'){
         if(!isRecord(body)||!identifier(body.tenantId)||body.conversationId!=='muse-qa-agent'||body.customerAddress!=='000000000001'||body.phoneNumberId!=='internal-no-whatsapp')return Response.json({code:'PROBE_NOT_ALLOWED'},{status:403})
         const ctx={tenantId:body.tenantId,conversationId:body.conversationId,customerAddress:body.customerAddress,phoneNumberId:body.phoneNumberId}
         const env=this.env as LunaRuntimeBindings
         if(!museProbeAllowed(env,ctx))return Response.json({code:'PROBE_NOT_ALLOWED'},{status:403})
+        if(path==='/muse/reconcile-smoke'){
+          const result=await this.enqueue(()=>reconcileSyntheticMuseSmoke(this.ctx.storage,env,ctx))
+          return Response.json(result,{status:result.ok?200:409,headers:{'cache-control':'no-store'}})
+        }
         return Response.json(await probeMuseTransport(env,ctx),{headers:{'cache-control':'no-store'}})
       }
       if(path==='/muse/tool'||path==='/muse/response'){

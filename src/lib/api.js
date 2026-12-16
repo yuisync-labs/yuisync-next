@@ -79,9 +79,9 @@ export async function createAppTenant(name) {
 
 // Uses the existing tenant-scoped compatibility endpoint, never raw D1.
 // Only the fixed synthetic arms are allowed by the staging setup screen.
-export function probeMuseQaTransport(tenantId) {
+export function probeMuseQaTransport(tenantId,reconcile=false) {
   if(window.location.origin!=='https://yuisync-edge-api-staging.gabrielboalento3004.workers.dev')throw new Error('QA disponível apenas em staging.')
-  return apiRequest('/chat/muse-probe',{method:'POST',headers:{'x-tenant-id':tenantId,'x-module-id':'petshop'},body:JSON.stringify({sessionId:'muse-qa-agent'})})
+  return apiRequest('/chat/muse-probe'+(reconcile?'?action=reconcile-smoke':''),{method:'POST',headers:{'x-tenant-id':tenantId,'x-module-id':'petshop'},body:JSON.stringify({sessionId:'muse-qa-agent'})})
 }
 
 export async function prepareMuseQaChat(tenantId, arm) {
