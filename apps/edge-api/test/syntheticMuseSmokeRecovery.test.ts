@@ -9,7 +9,7 @@ async function fixture(){
  const data=new Map<string,unknown>()
  const id=await hashCanonicalJson({tenant:scope.tenantId,conversation:scope.conversationId,source})
  const prefix='luna-journal:'+await hashCanonicalJson([scope.tenantId,'petshop',scope.conversationId,source])+':'
- const keys=['internal-inbound','conversation','pending-proposal','initial-state','initial-memory','turn-clock','initial-history','identity','identity-trace','model:0']
+ const keys=['internal-inbound','conversation','pending-proposal','initial-state','initial-memory','turn-clock','initial-history','identity','identity-trace','prepare:0','model:0']
  const job={id,status:'requires_reconciliation',errorCode:'GROQ_REQUEST_INVALID',payload:{kind:'internal-chat',context:{...scope,moduleId:'petshop',sourceMessageId:source}}}
  data.set('luna-job:'+id,job);data.set('luna-job-queue',[id]);data.set(prefix+'header',{keys})
  for(const key of keys)data.set(prefix+key,{step_key:key,status:key==='model:0'?'failed':'complete',error_code:key==='model:0'?'GROQ_REQUEST_INVALID':null,result_json:key==='model:0'?null:'true'})

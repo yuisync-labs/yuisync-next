@@ -16,12 +16,12 @@ export default function LauncherPage() {
   const [qaProbe, setQaProbe] = useState(null)
   const [qaError, setQaError] = useState('')
   const qaEnabled = window.location.origin === 'https://yuisync-edge-api-staging.gabrielboalento3004.workers.dev' && (profile?.role === 'admin' || tenants.some(t => ['owner','admin'].includes(t.role)))
-  async function runMuseProbe(reconcile=false) {
+  async function runMuseProbe(action='') {
     if (!qaEnabled || qaBusy) return
     const synthetic = tenants.find(t => t.name === 'Muse QA - synthetic' && t.id === activeTenantId)
     if (!synthetic) {setQaError('Selecione o tenant sintético primeiro.');return}
     setQaBusy(true);setQaError('');setQaProbe(null)
-    try {setQaProbe(await probeMuseQaTransport(synthetic.id,reconcile))}
+    try {setQaProbe(await probeMuseQaTransport(synthetic.id,action))}
     catch (error) {setQaError(error instanceof Error ? error.message : 'Falha na sondagem.')}
     finally {setQaBusy(false)}
   }
@@ -125,7 +125,8 @@ export default function LauncherPage() {
             <p className="mt-2 text-sm text-muted">Cria uma empresa sintética separada e duas conversas internas. Não envia mensagens ao WhatsApp.</p>
             <button type="button" onClick={provisionMuseQA} disabled={qaBusy || !!qaResult} className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-white disabled:opacity-50">{qaBusy ? 'Preparando...' : 'Provisionar tenant e chats internos'}</button>
             <button type="button" onClick={()=>runMuseProbe()} disabled={qaBusy || !tenants.some(t => t.name === 'Muse QA - synthetic' && t.id === activeTenantId)} className="ml-2 mt-4 rounded-lg border border-white/20 px-4 py-2 text-white disabled:opacity-50">Testar transporte Muse (sem turno)</button>
-            <button type="button" onClick={()=>runMuseProbe(true)} disabled={qaBusy || !tenants.some(t => t.name === 'Muse QA - synthetic' && t.id === activeTenantId)} className="ml-2 mt-4 rounded-lg border border-white/20 px-4 py-2 text-white disabled:opacity-50">Reconciliar smoke sintético antigo</button>
+            <button type="button" onClick={()=>runMuseProbe('reconcile-smoke')} disabled={qaBusy || !tenants.some(t => t.name === 'Muse QA - synthetic' && t.id === activeTenantId)} className="ml-2 mt-4 rounded-lg border border-white/20 px-4 py-2 text-white disabled:opacity-50">Reconciliar smoke sintético antigo</button>
+            <button type="button" onClick={()=>runMuseProbe('callback-smoke')} disabled={qaBusy || !tenants.some(t => t.name === 'Muse QA - synthetic' && t.id === activeTenantId)} className="ml-2 mt-4 rounded-lg border border-white/20 px-4 py-2 text-white disabled:opacity-50">Testar callback Muse (sem operação)</button>
             {qaProbe && <pre className="mt-3 overflow-auto text-xs text-white" aria-label="Diagnóstico de transporte Muse">{JSON.stringify(qaProbe,null,2)}</pre>}
             {qaError && <p role="alert" className="mt-3 text-red-400">{qaError}</p>}
             {qaResult && <pre className="mt-3 overflow-auto text-xs text-white" aria-label="Identificadores sintéticos">{JSON.stringify(qaResult,null,2)}</pre>}

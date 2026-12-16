@@ -15,7 +15,7 @@ import { hashCanonicalJson } from './canonicalJson'
 import { executeLunaPlaygroundJob,type LunaPlaygroundJob } from './playgroundTurn'
 import { MuseStepBroker, withMuse, museConversationActive, probeMuseTransport, museProbeAllowed } from './museBridge'
 import { reconcileSyntheticMuseSmoke } from './syntheticMuseSmokeRecovery'
-import { identifier,isRecord,type MuseBindings } from './museProtocol'
+import { identifier,isRecord,museTimeoutMs,type MuseBindings } from './museProtocol'
 import { executeInternalChatJob, type InternalChatJob, type NativeLunaBindings } from './internalChatTurn'
 import { lunaJournalConfiguration } from './providers/providerFactory'
 
@@ -167,14 +167,27 @@ export class LunaConversationDurableObject extends DurableObject<EdgeEnv> {
     let body: unknown
     try { body = await request.json() } catch { return Response.json({ code: 'INVALID_JSON' }, { status: 400 }) }
     try {
-      if(path==='/muse/probe'||path==='/muse/reconcile-smoke'){
+      if(path==='/muse/probe'||path==='/muse/reconcile-smoke'||path==='/muse/callback-smoke'){
         if(!isRecord(body)||!identifier(body.tenantId)||body.conversationId!=='muse-qa-agent'||body.customerAddress!=='000000000001'||body.phoneNumberId!=='internal-no-whatsapp')return Response.json({code:'PROBE_NOT_ALLOWED'},{status:403})
         const ctx={tenantId:body.tenantId,conversationId:body.conversationId,customerAddress:body.customerAddress,phoneNumberId:body.phoneNumberId}
         const env=this.env as LunaRuntimeBindings
         if(!museProbeAllowed(env,ctx))return Response.json({code:'PROBE_NOT_ALLOWED'},{status:403})
+        if(path==='/muse/callback-smoke'){
+          // Independent protocol smoke: no chat history, tools, customer facts,
+          // delivery, operational effects or dependency on a poisoned turn queue.
+          const sourceMessageId=crypto.randomUUID(),started=Date.now()
+          const context={...ctx,moduleId:'petshop',sourceMessageId,traceId:'qa-callback:'+sourceMessageId,executionMode:'staging'} as const
+          try{
+            const result=await this.muse.step(env,context,{messages:[{role:'system',content:'Diagnóstico sintético interno de conectividade. Responda exclusivamente PONTE_OK.'},{role:'user',content:'Teste de callback. Responda PONTE_OK.'}],tools:[],maxCompletionTokens:128},[],started+museTimeoutMs(env.MUSE_TIMEOUT_MS))
+            return Response.json({ok:result.content?.trim()==='PONTE_OK',callbackAccepted:true,traceId:context.traceId,usage:result.usage,durationMs:Date.now()-started},{headers:{'cache-control':'no-store'}})
+          }catch(error){
+            const code=error instanceof Error&&/^MUSE_[A-Z_]+$/.test(error.message)?error.message:'MUSE_SMOKE_FAILED'
+            return Response.json({ok:false,callbackAccepted:false,code,traceId:context.traceId,durationMs:Date.now()-started},{headers:{'cache-control':'no-store'}})
+          }
+        }
         if(path==='/muse/reconcile-smoke'){
           const result=await this.enqueue(()=>reconcileSyntheticMuseSmoke(this.ctx.storage,env,ctx))
-          return Response.json(result,{status:result.ok?200:409,headers:{'cache-control':'no-store'}})
+          return Response.json(result,{status:200,headers:{'cache-control':'no-store'}})
         }
         return Response.json(await probeMuseTransport(env,ctx),{headers:{'cache-control':'no-store'}})
       }
