@@ -5,6 +5,21 @@ import { matchesToolSchema } from './toolSchema'
 import { museTenant,museSelected,museTimeoutMs,parseMuseReply,json,uuid,identifier,secureEqual,isRecord,type MuseBindings,type MuseInput,type MuseResponse,type Confirmation } from './museProtocol'
 
 type Provider={model:string;museBridge?:boolean;operationalReplies?:boolean;restoreMuseStep?(receipt:MuseStepReceipt):void;complete(input:MuseInput):Promise<LunaProviderResponse & {requestLimit:number|null;tokenLimit?:number|null}>}
+// Diagnostics must never include the packet, key, history, stack or headers.
+// Preserve ordinary runtime error text, redact any suspicious payload wholesale.
+export function safeMuseHookError(error:unknown,key:string,messages:MuseInput['messages']):{errorName:string;errorMessage:string}{
+  if(!(error instanceof Error))return {errorName:'UnknownError',errorMessage:'Non-Error rejection (details withheld)'}
+  const name=/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name)?error.name:'Error'
+  let message=error.message
+  // Exact secret and authorization redaction, even when embedded in a runtime error.
+  if(key)message=message.split(key).join('[redacted]')
+  message=message.replace(/Bearer\s+[^\s,;]+/gi,'Bearer [redacted]')
+  // A serialized request or user/system/tool content is never emitted.
+  if(/[{}]|"(?:messages|tools|authorization|content|key|callbacks)"\s*:/i.test(message)
+    || messages.some(m=>typeof m.content==='string'&&m.content.length>0&&message.includes(m.content)))
+    return {errorName:name,errorMessage:'[redacted: possible request content]'}
+  return {errorName:name,errorMessage:message.replace(/[\r\n\t]/g,' ').slice(0,300)}
+}
 type Pending={tenant:string;conversation:string;accept(kind:'tool'|'response',body:unknown):boolean}
 export class MuseStepBroker {
   private pending=new Map<string,Pending>()
@@ -56,16 +71,29 @@ export class MuseStepBroker {
         // A missing/rejected binding fails to Luna, never retries by public fetch.
         const boundHook=config.hook==='https://muse-bridge-hook-staging.gabrielboalento3004.workers.dev/hook'
         const transport=boundHook?'service_binding':'https'
-        const dispatch=boundHook
-          ? env.MUSE_HOOK?.fetch(config.hook,init)??Promise.reject(Error('MUSE_HOOK_BINDING_MISSING'))
-          : fetch(config.hook,init)
-        void dispatch
+        const bindingPresent=!!env.MUSE_HOOK
+        const bindingFetchAvailable=typeof env.MUSE_HOOK?.fetch==='function'
+        let phase='dispatch'
+        const diagnostic={tenantId:ctx.tenantId,traceId:ctx.traceId,transport,method:'POST',path:boundHook?'/hook':'[configured HTTPS]',bindingPresent,bindingFetchAvailable}
+        console.info('muse.hook.start',diagnostic)
+        // Catch synchronous failures as well as rejected promises, preserving
+        // the original error details after removing credentials and payloads.
+        void Promise.resolve().then(()=>{
+          if(!boundHook)return fetch(config.hook,init)
+          if(!bindingFetchAvailable)throw Error('MUSE_HOOK_BINDING_MISSING')
+          return env.MUSE_HOOK!.fetch(config.hook,init)
+        })
           .then(async response=>{
-            console.info('muse.hook.ack',{tenantId:ctx.tenantId,traceId:ctx.traceId,transport,status:response.status})
+            console.info('muse.hook.ack',{...diagnostic,status:response.status})
+            phase='response_body'
             await response.body?.cancel()
             if(!response.ok)reject(Error('MUSE_HOOK_REJECTED'))
           })
-          .catch(()=>{console.info('muse.hook.unavailable',{tenantId:ctx.tenantId,traceId:ctx.traceId,transport});reject(Error('MUSE_HOOK_UNAVAILABLE'))})
+          .catch(error=>{
+            const detail=safeMuseHookError(error,config.key,input.messages)
+            console.info('muse.hook.unavailable',{...diagnostic,phase,...detail})
+            reject(Error('MUSE_HOOK_UNAVAILABLE'))
+          })
       })
     }finally{
       if(timer!==undefined)clearTimeout(timer);this.pending.delete(stepId);controller.abort()

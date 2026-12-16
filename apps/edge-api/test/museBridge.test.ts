@@ -1,5 +1,5 @@
 import {describe,it,expect,vi,afterEach} from 'vitest'
-import {MuseStepBroker,withMuse} from '../src/luna/museBridge'
+import {MuseStepBroker,withMuse,safeMuseHookError} from '../src/luna/museBridge'
 import type {MuseBindings,MuseInput} from '../src/luna/museProtocol'
 import type {LunaExecutionContext} from '../src/luna/contracts'
 const ctx:LunaExecutionContext={tenantId:'tenant',moduleId:'petshop',conversationId:'test',customerAddress:'5532999999999',phoneNumberId:'internal-no-whatsapp',sourceMessageId:'m1',traceId:'trace',executionMode:'staging'}
@@ -40,6 +40,18 @@ describe('Muse asynchronous broker',()=>{
   const rejected=vi.fn(async()=>new Response(null,{status:403}))
   await expect(new MuseStepBroker().step({...settings,MUSE_HOOK:{fetch:rejected} as unknown as Fetcher},ctx,input,[],Date.now()+1000)).rejects.toThrow('MUSE_HOOK_REJECTED')
   expect(rejected).toHaveBeenCalledTimes(1);expect(publicFetch).not.toHaveBeenCalled()
+ })
+ it('records sanitized exception and distinguishes missing from rejecting service binding',async()=>{
+  const hook='https://muse-bridge-hook-staging.gabrielboalento3004.workers.dev/hook'
+  const cfg=JSON.parse(env.MUSE_TENANTS_JSON!);cfg.tenant.hook=hook
+  const log=vi.spyOn(console,'info').mockImplementation(()=>{})
+  const settings={...env,MUSE_TENANTS_JSON:JSON.stringify(cfg),MUSE_HOOK:{fetch:()=>{throw new TypeError('Service binding transport failed')}} as unknown as Fetcher}
+  await expect(new MuseStepBroker().step(settings,ctx,input,[],Date.now()+1000)).rejects.toThrow('MUSE_HOOK_UNAVAILABLE')
+  expect(log).toHaveBeenCalledWith('muse.hook.unavailable',expect.objectContaining({transport:'service_binding',bindingPresent:true,bindingFetchAvailable:true,phase:'dispatch',errorName:'TypeError',errorMessage:'Service binding transport failed'}))
+  await expect(new MuseStepBroker().step({...settings,MUSE_HOOK:undefined},ctx,input,[],Date.now()+1000)).rejects.toThrow('MUSE_HOOK_UNAVAILABLE')
+  expect(log).toHaveBeenCalledWith('muse.hook.unavailable',expect.objectContaining({bindingPresent:false,errorMessage:'MUSE_HOOK_BINDING_MISSING'}))
+  expect(safeMuseHookError(new Error('Bearer '+cfg.tenant.key),cfg.tenant.key,input.messages).errorMessage).not.toContain(cfg.tenant.key)
+  expect(safeMuseHookError(new Error('payload: {"content":"Oi"}'),cfg.tenant.key,input.messages).errorMessage).toBe('[redacted: possible request content]')
  })
  it('falls back once to Luna and preserves subsequent requests in same turn',async()=>{
   vi.stubGlobal('fetch',vi.fn(async()=>new Response(null,{status:202})))
