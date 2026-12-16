@@ -77,6 +77,21 @@ export async function createAppTenant(name) {
   return result
 }
 
+// Uses the existing tenant-scoped compatibility endpoint, never raw D1.
+// Only the fixed synthetic arms are allowed by the staging setup screen.
+export async function prepareMuseQaChat(tenantId, arm) {
+  if (window.location.origin !== 'https://yuisync-edge-api-staging.gabrielboalento3004.workers.dev') throw new Error('QA disponível apenas em staging.')
+  const expected = {'muse-qa-agent':'000000000001','muse-qa-control':'000000000002'}
+  if (!tenantId || !Object.hasOwn(expected,arm.id) || expected[arm.id] !== arm.customer_phone) throw new Error('Fixture inválida.')
+  const headers = {'x-tenant-id':tenantId,'x-module-id':'petshop'}
+  const filters = [{op:'eq',column:'tenant_id',value:tenantId},{op:'eq',column:'module_id',value:'petshop'},{op:'eq',column:'id',value:arm.id}]
+  const request = (action,payload,mode) => apiRequest('/compat/query',{method:'POST',headers,body:JSON.stringify({table:'chat_sessions',action,payload,columns:'id,customer_phone,channel,status',filters,mode})})
+  const existing = await request('select',null,'maybeSingle')
+  const result = existing.data ? existing : await request('insert',{...arm,tenant_id:tenantId,module_id:'petshop',channel:'interno',status:'bot'},'single')
+  if (result.data?.id !== arm.id || result.data.customer_phone !== arm.customer_phone || !['interno','internal'].includes(result.data.channel)) throw new Error('Sessão interna não confirmada; não foi modificada.')
+  return result.data
+}
+
 export function checkoutPetshop(payload) {
   return apiRequest('/petshop/checkout', {
     method: 'POST',

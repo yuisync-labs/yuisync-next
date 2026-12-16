@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { prepareMuseQaChat } from '../../lib/api'
 import { MODULES } from '../../config/modules'
 import { useAuthCtx } from '../../context/AuthContext'
 import { useNavigate } from 'react-router-dom'
@@ -7,8 +9,30 @@ import YuiSyncMark from '../../public/components/YuiSyncMark'
 
 // Uma página sem Sidebar, que apenas mostra os "Apps" que o usuário tem acesso.
 export default function LauncherPage() {
-  const { profile, signOut, activeTenantId, tenantEnabledModules = [] } = useAuthCtx()
+  const { profile, signOut, activeTenantId, tenantEnabledModules = [], tenants = [], createTenant, switchTenant } = useAuthCtx()
   const navigate = useNavigate()
+  const [qaBusy, setQaBusy] = useState(false)
+  const [qaResult, setQaResult] = useState(null)
+  const [qaError, setQaError] = useState('')
+  const qaEnabled = window.location.origin === 'https://yuisync-edge-api-staging.gabrielboalento3004.workers.dev' && (profile?.role === 'admin' || tenants.some(t => ['owner','admin'].includes(t.role)))
+  async function provisionMuseQA() {
+    if (!qaEnabled || qaBusy || qaResult) return
+    setQaBusy(true); setQaError('')
+    try {
+      // Existing authenticated tenant creation and chat compatibility flows only.
+      // Never target the currently selected business or use a real phone.
+      const prior = tenants.find(t => t.name === 'Muse QA - synthetic')
+      const synthetic = prior || await createTenant('Muse QA - synthetic')
+      if (!synthetic?.id || synthetic.name !== 'Muse QA - synthetic') throw new Error('Tenant sintético não confirmado.')
+      const arms = [{id:'muse-qa-agent',customer_phone:'000000000001',customer_name:'QA Muse'},{id:'muse-qa-control',customer_phone:'000000000002',customer_name:'QA Luna'}]
+      for (const arm of arms) {
+        await prepareMuseQaChat(synthetic.id,arm)
+      }
+      if (prior) await switchTenant(synthetic.id)
+      setQaResult({tenantId:synthetic.id,conversations:[arms[0].id],controlConversations:[arms[1].id],phones:arms.map(a=>a.customer_phone),whatsapp:false})
+    } catch (error) {setQaError(error instanceof Error ? error.message : 'Falha ao preparar QA.')}
+    finally {setQaBusy(false)}
+  }
 
   // Se o usuário tem allowed_modules no banco, nós filtramos as chaves disponíveis.
   // Se for admin, ou se allowed_modules for vazio/inexistente por legado, assume que tem acesso a tudo (ou fallback adequado).
@@ -85,6 +109,15 @@ export default function LauncherPage() {
           </div>
         )}
 
+        {qaEnabled && (
+          <section className="mx-auto mt-8 max-w-xl rounded-2xl border border-white/10 p-5 text-left">
+            <h2 className="font-bold text-white">Muse QA · staging</h2>
+            <p className="mt-2 text-sm text-muted">Cria uma empresa sintética separada e duas conversas internas. Não envia mensagens ao WhatsApp.</p>
+            <button type="button" onClick={provisionMuseQA} disabled={qaBusy || !!qaResult} className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-white disabled:opacity-50">{qaBusy ? 'Preparando...' : 'Provisionar tenant e chats internos'}</button>
+            {qaError && <p role="alert" className="mt-3 text-red-400">{qaError}</p>}
+            {qaResult && <pre className="mt-3 overflow-auto text-xs text-white" aria-label="Identificadores sintéticos">{JSON.stringify(qaResult,null,2)}</pre>}
+          </section>
+        )}
         <div className="text-center mt-10">
           <button onClick={signOut} className="text-muted hover:text-red-400 text-[11px] font-bold uppercase tracking-widest flex items-center gap-2 mx-auto transition-colors group">
             <LogOut size={14} className="group-hover:rotate-12 transition-transform" /> Sair da conta
