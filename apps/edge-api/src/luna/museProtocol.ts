@@ -3,7 +3,7 @@ import type { LunaExecutionContext, LunaProviderResponse, LunaToolDefinition, Lu
 export type MuseTenant = { key: string; hook: string; conversations: string[]; controlConversations?: string[]; phones: string[]; whatsapp?: boolean }
 export type MuseBindings = {
   APP_ENV?: string; MUSE_ENABLED?: string; MUSE_TENANTS_JSON?: string; MUSE_CALLBACK_ORIGIN?: string;
-  MUSE_DAILY_TOKENS?: string; MUSE_TIMEOUT_MS?: string; LUNA_AI_BUDGET?: DurableObjectNamespace
+  MUSE_DAILY_TOKENS?: string; MUSE_TIMEOUT_MS?: string; LUNA_AI_BUDGET?: DurableObjectNamespace; MUSE_HOOK?: Fetcher
 }
 export type MuseInput = { messages: readonly LunaMessage[]; tools: readonly LunaToolDefinition[]; maxCompletionTokens?: number; toolChoice?: 'auto'|'required' }
 export type Confirmation = { proposal_id: string; proposal_version: number; token: string }

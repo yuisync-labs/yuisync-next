@@ -51,9 +51,21 @@ export class MuseStepBroker {
           if(parsed.toolCalls.some(c=>!matchesToolSchema(JSON.parse(c.function.arguments),c.function.name==='finish_turn'?FINISH_TURN.parameters:tools.find(t=>t.name===c.function.name)!.parameters)))return false
           resolve(parsed);return true
         }})
-        void fetch(config.hook,{method:'POST',redirect:'error',signal:controller.signal,headers:{'content-type':'application/json','authorization':'Bearer '+config.key},body:JSON.stringify(packet)})
-          .then(async response=>{await response.body?.cancel();if(!response.ok)reject(Error('MUSE_HOOK_REJECTED'))})
-          .catch(()=>reject(Error('MUSE_HOOK_UNAVAILABLE')))
+        const init:RequestInit={method:'POST',redirect:'error',signal:controller.signal,headers:{'content-type':'application/json','authorization':'Bearer '+config.key},body:JSON.stringify(packet)}
+        // This same-account workers.dev target must use the private staging binding.
+        // A missing/rejected binding fails to Luna, never retries by public fetch.
+        const boundHook=config.hook==='https://muse-bridge-hook-staging.gabrielboalento3004.workers.dev/hook'
+        const transport=boundHook?'service_binding':'https'
+        const dispatch=boundHook
+          ? env.MUSE_HOOK?.fetch(config.hook,init)??Promise.reject(Error('MUSE_HOOK_BINDING_MISSING'))
+          : fetch(config.hook,init)
+        void dispatch
+          .then(async response=>{
+            console.info('muse.hook.ack',{tenantId:ctx.tenantId,traceId:ctx.traceId,transport,status:response.status})
+            await response.body?.cancel()
+            if(!response.ok)reject(Error('MUSE_HOOK_REJECTED'))
+          })
+          .catch(()=>{console.info('muse.hook.unavailable',{tenantId:ctx.tenantId,traceId:ctx.traceId,transport});reject(Error('MUSE_HOOK_UNAVAILABLE'))})
       })
     }finally{
       if(timer!==undefined)clearTimeout(timer);this.pending.delete(stepId);controller.abort()

@@ -20,6 +20,27 @@ describe('Muse asynchronous broker',()=>{
   }))
   expect((await broker.step(env,ctx,input,[],Date.now()+1000)).content).toBe('Olá')
  })
+ it('uses the private binding for the exact same-account hook and preserves Bearer and packet',async()=>{
+  const broker=new MuseStepBroker()
+  const publicFetch=vi.fn();vi.stubGlobal('fetch',publicFetch)
+  const hook='https://muse-bridge-hook-staging.gabrielboalento3004.workers.dev/hook'
+  const cfg=JSON.parse(env.MUSE_TENANTS_JSON!);cfg.tenant.hook=hook
+  const privateFetch=vi.fn(async(url:string,init:RequestInit)=>{
+   expect(url).toBe(hook);expect(init.method).toBe('POST')
+   expect(new Headers(init.headers).get('authorization')).toBe('Bearer '+'x'.repeat(32))
+   const packet=JSON.parse(String(init.body))
+   expect(packet.callbacks.response).toBe('https://staging.example.com/api/internal/muse/response')
+   expect((await broker.receive({tenantId:packet.tenantId,conversationId:packet.conversationId,stepId:packet.stepId,content:'Olá',usage},'response')).status).toBe(202)
+   return new Response(null,{status:202})
+  })
+  const settings={...env,MUSE_TENANTS_JSON:JSON.stringify(cfg),MUSE_HOOK:{fetch:privateFetch} as unknown as Fetcher}
+  expect((await broker.step(settings,ctx,input,[],Date.now()+1000)).content).toBe('Olá')
+  expect(privateFetch).toHaveBeenCalledTimes(1);expect(publicFetch).not.toHaveBeenCalled()
+  await expect(new MuseStepBroker().step({...settings,MUSE_HOOK:undefined},ctx,input,[],Date.now()+1000)).rejects.toThrow('MUSE_HOOK_UNAVAILABLE')
+  const rejected=vi.fn(async()=>new Response(null,{status:403}))
+  await expect(new MuseStepBroker().step({...settings,MUSE_HOOK:{fetch:rejected} as unknown as Fetcher},ctx,input,[],Date.now()+1000)).rejects.toThrow('MUSE_HOOK_REJECTED')
+  expect(rejected).toHaveBeenCalledTimes(1);expect(publicFetch).not.toHaveBeenCalled()
+ })
  it('falls back once to Luna and preserves subsequent requests in same turn',async()=>{
   vi.stubGlobal('fetch',vi.fn(async()=>new Response(null,{status:202})))
   const broker=new MuseStepBroker()

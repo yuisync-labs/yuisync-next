@@ -123,6 +123,12 @@
           "migrations_table": "auth_d1_migrations"
         }
       ],
+      "services": [
+        {
+          "binding": "MUSE_HOOK",
+          "service": "muse-bridge-hook-staging"
+        }
+      ],
       "queues": {
         "producers": [
           {
