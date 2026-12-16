@@ -85,6 +85,18 @@ async function latestConfirmation(database: D1Database, context: LunaExecutionCo
   return !intervening && !other
 }
 
+// The bridge issues a one-step capability only after the same authoritative
+// persisted presentation/confirmation predicate used by the commit itself.
+export async function museConfirmationReferences(database:D1Database,context:LunaExecutionContext){
+  const rows=await database.prepare(`SELECT id,operation_kind,status,version,payload_json,fingerprint,source_message_id,expires_at_ms,committed_operation_id FROM luna_proposals WHERE tenant_id=?1 AND module_id=?2 AND conversation_id=?3 AND status='awaiting_confirmation' AND expires_at_ms>=?4 LIMIT 12`)
+    .bind(context.tenantId,context.moduleId,context.conversationId,lunaNow(context)).all<ProposalRow>()
+  const refs:{proposal_id:string;proposal_version:number}[]=[]
+  for(const proposal of rows.results){
+    if(await latestConfirmation(database,context,proposal)&&await proposalCustomerAuthorized(database,context,proposal.operation_kind,record(JSON.parse(proposal.payload_json))))refs.push({proposal_id:proposal.id,proposal_version:proposal.version})
+  }
+  return refs.length===1?refs:[]
+}
+
 async function markProposal(database: D1Database, context: LunaExecutionContext, proposalId: string, status: string, operationId: string | null = null): Promise<void> {
   await database.prepare(`
     UPDATE luna_proposals SET status=?5,committed_operation_id=?6,updated_at_ms=?7

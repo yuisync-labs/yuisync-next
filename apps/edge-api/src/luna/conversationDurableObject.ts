@@ -13,9 +13,12 @@ import {createDurableTurnJournal} from './durableTurnJournal'
 import { durableTurnQueue,type DurableTurnJob } from './durableTurnQueue'
 import { hashCanonicalJson } from './canonicalJson'
 import { executeLunaPlaygroundJob,type LunaPlaygroundJob } from './playgroundTurn'
+import { MuseStepBroker, withMuse, museConversationActive } from './museBridge'
+import type { MuseBindings } from './museProtocol'
+import { executeInternalChatJob, type InternalChatJob, type NativeLunaBindings } from './internalChatTurn'
 import { lunaJournalConfiguration } from './providers/providerFactory'
 
-export type LunaRuntimeBindings = Readonly<{
+export type LunaRuntimeBindings = MuseBindings & Readonly<{
   DB?: D1Database
   LUNA_ENABLED?: string
   LUNA_PROVIDER?: string
@@ -49,6 +52,7 @@ export async function executeLunaMessageEvent(
   eventInput: unknown,
   env: LunaRuntimeBindings,
   journal?: LunaTurnJournal,
+  broker?: MuseStepBroker,
 ): Promise<{ accepted: boolean; status: string; trace_id?: string }> {
   const event = parseLunaMessageReceivedEventV1(eventInput)
   if (!enabled(env.LUNA_ENABLED)) return { accepted: false, status: 'disabled' }
@@ -58,9 +62,11 @@ export async function executeLunaMessageEvent(
   const provider = new GroqSdkProvider({ apiKey: env.GROQ_API_KEY, model: env.LUNA_MODEL })
   const traceId = event.correlation_id
   const mode = env.APP_ENV === 'production' ? 'production' : env.APP_ENV === 'staging' ? 'staging' : 'fixture'
+  const museContext={tenantId:event.tenant_id,moduleId:'petshop' as const,conversationId:event.payload.conversation_id,customerAddress:event.payload.customer_address,phoneNumberId:event.payload.phone_number_id,sourceMessageId:event.payload.source_message_id,traceId,executionMode:mode} as const
+  const activeProvider=withMuse(provider,env,env.DB,museContext,broker)
   const result = await runLunaTurn({
     database: env.DB,
-    provider,
+    provider: activeProvider,
     context: {
       tenantId: event.tenant_id,
       moduleId: 'petshop',
@@ -86,6 +92,7 @@ export async function executeLunaMessageEvent(
     reply = 'Não consegui concluir esta etapa com segurança. Podemos retomar ou chamar uma pessoa da equipe.'
   }
 
+  if(activeProvider.museBridge&&result.status!=='handoff'&&!await museConversationActive(env.DB,museContext))return {accepted:true,status:'handoff',trace_id:traceId}
   if (reply) {
     const send = () => sendWhatsAppOutboundText(env, {
       tenantId: event.tenant_id,
@@ -113,6 +120,7 @@ export async function executeLunaMessageEvent(
 }
 
 export class LunaConversationDurableObject extends DurableObject<EdgeEnv> {
+  private muse = new MuseStepBroker()
   private serial: Promise<void> = Promise.resolve()
 
   protected enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -122,6 +130,12 @@ export class LunaConversationDurableObject extends DurableObject<EdgeEnv> {
   }
 
   protected async executeJob(job: DurableTurnJob): Promise<unknown> {
+    if((job.payload as {kind?:string})?.kind==='internal-chat'){
+      const payload=job.payload as InternalChatJob,env=this.env as NativeLunaBindings
+      if(!env.DB)throw new LunaCheckpointError('LUNA_DATABASE_NOT_CONFIGURED')
+      const journal=createDurableTurnJournal(this.ctx.storage,env.DB,payload.context,lunaJournalConfiguration(env,`${env.RELEASE_SHA??'local'}:${env.LUNA_MODEL}:muse-internal-v1`))
+      try{return await executeInternalChatJob(payload,env,journal,this.muse)}finally{await journal.flush()}
+    }
     if((job.payload as {kind?:string})?.kind==='playground'){
       const payload=job.payload as LunaPlaygroundJob,env=this.env as LunaRuntimeBindings
       if(!env.DB)throw new LunaCheckpointError('LUNA_DATABASE_NOT_CONFIGURED')
@@ -132,7 +146,7 @@ export class LunaConversationDurableObject extends DurableObject<EdgeEnv> {
     if(!env.DB)throw new Error('LUNA_DATABASE_NOT_CONFIGURED')
     const context={tenantId:event.tenant_id,moduleId:'petshop' as const,conversationId:event.payload.conversation_id,sourceMessageId:event.payload.source_message_id,customerAddress:event.payload.customer_address,phoneNumberId:event.payload.phone_number_id,traceId:event.correlation_id,executionMode:env.APP_ENV==='production'?'production' as const:'staging' as const}
     const journal=createDurableTurnJournal(this.ctx.storage,env.DB,context,`${env.RELEASE_SHA??'local'}:${env.LUNA_MODEL}:durable-v1`)
-    try{return await executeLunaMessageEvent(event,env,journal)}finally{await journal.flush()}
+    try{return await executeLunaMessageEvent(event,env,journal,this.muse)}finally{await journal.flush()}
   }
 
   protected jobs() {return durableTurnQueue(this.ctx.storage,job=>this.executeJob(job),Date.now,job=>console.info('luna.turn.lifecycle',{jobId:job.id,status:job.status,errorCode:job.errorCode??null,attempts:job.attempts,activeDurationMs:job.activeDurationMs,quotaWaitMs:job.quotaWaitMs??0}))}
@@ -152,6 +166,17 @@ export class LunaConversationDurableObject extends DurableObject<EdgeEnv> {
     let body: unknown
     try { body = await request.json() } catch { return Response.json({ code: 'INVALID_JSON' }, { status: 400 }) }
     try {
+      if(path==='/muse/tool'||path==='/muse/response'){
+        if(this.env.APP_ENV!=='staging')return Response.json({code:'NOT_FOUND'},{status:404})
+        return this.muse.receive(body,path==='/muse/tool'?'tool':'response')
+      }
+      if(path==='/submit'){
+        const payload=body as InternalChatJob
+        if(this.env.APP_ENV!=='staging'||this.env.LUNA_INTERNAL_CHAT_ENABLED!=='true'||payload.kind!=='internal-chat'||payload.context?.moduleId!=='petshop'||!payload.context.sourceMessageId||payload.releaseSha!==((this.env as LunaRuntimeBindings).RELEASE_SHA??'local'))throw new LunaCheckpointError('LUNA_JOB_PAYLOAD_INVALID')
+        const id=await hashCanonicalJson({tenant:payload.context.tenantId,conversation:payload.context.conversationId,source:payload.context.sourceMessageId})
+        const job=await this.enqueue(()=>this.jobs().submit(id,payload))
+        return Response.json({accepted:true,turn_id:job.id,status:job.status},{status:202,headers:{'cache-control':'no-store'}})
+      }
       if(path==='/playground'){
         if(this.env.LUNA_PLAYGROUND_ENABLED!=='true')return Response.json({code:'LUNA_PLAYGROUND_DISABLED'},{status:404})
         const payload=body as LunaPlaygroundJob

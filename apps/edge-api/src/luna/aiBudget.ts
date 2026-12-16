@@ -1,13 +1,28 @@
 import {DurableObject} from 'cloudflare:workers'
 import {wrapLanguageModel,type LanguageModel,type LanguageModelMiddleware} from 'ai'
 
-type BudgetEnv={LUNA_AI_DAILY_LIMIT?:string;LUNA_AI_BASELINE_DATE?:string;LUNA_AI_BASELINE_NEURONS?:string;LUNA_AI_BUDGET?:DurableObjectNamespace}
+type BudgetEnv={APP_ENV?:string;MUSE_DAILY_TOKENS?:string;LUNA_AI_DAILY_LIMIT?:string;LUNA_AI_BASELINE_DATE?:string;LUNA_AI_BASELINE_NEURONS?:string;LUNA_AI_BUDGET?:DurableObjectNamespace}
 type Ticket={bound:number;actual?:number}
 type Day={used:number;reserved:number;tickets:Record<string,Ticket>}
 const neurons=(input:number,output:number)=>input*0.0055+output*0.0364
 export class LunaAiBudget extends DurableObject<BudgetEnv>{
  async fetch(request:Request){
   const path=new URL(request.url).pathname,now=new Date().toISOString().slice(0,10),limit=Number(this.env.LUNA_AI_DAILY_LIMIT??9000)
+  if(path==='/muse-charge'){
+   if(this.env.APP_ENV!=='staging'||request.method!=='POST')return Response.json({code:'NOT_FOUND'},{status:404})
+   const cap=Number(this.env.MUSE_DAILY_TOKENS??60000),input=await request.json() as {bound?:number;id?:string}
+   const {bound,id}=input
+   if(!Number.isSafeInteger(cap)||cap<=0||!Number.isSafeInteger(bound)||!bound||bound<=0||!id||!/^[-a-f0-9]{36}$/.test(id))return Response.json({code:'MUSE_BUDGET_INVALID'},{status:503})
+   return this.ctx.storage.transaction(async tx=>{
+    const key='muse:'+now,state=await tx.get<Day>(key)??{used:0,reserved:0,tickets:{}}
+    if(state.tickets[id])return Response.json({ok:state.tickets[id].bound===bound},{status:state.tickets[id].bound===bound?200:409})
+    if(state.used+bound>cap)return Response.json({code:'MUSE_DAILY_BUDGET_EXHAUSTED'},{status:429})
+    // Reserve and charge the entire upper bound before dispatch; a missing or
+    // untrusted agent usage report must never reopen the daily allowance.
+    state.used+=bound;state.tickets[id]={bound,actual:bound};await tx.put(key,state)
+    return Response.json({ok:true})
+   })
+  }
   if(!Number.isFinite(limit)||limit<=0||limit>9000)return Response.json({code:'AI_BUDGET_CONFIG_INVALID'},{status:503})
   const input=request.method==='POST'?await request.json() as {bound?:number;id?:string;day?:string;actual?:number}:{}
   const day=path==='/settle'?input.day:now

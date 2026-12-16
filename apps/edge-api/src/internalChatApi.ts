@@ -1,3 +1,5 @@
+import { museSelected,type MuseBindings } from './luna/museProtocol'
+import type { LunaConversationDurableObject } from './luna/conversationDurableObject'
 import { authorizeOperation } from './operationAuthorization'
 import { getBetterAuthSession, type BetterAuthRuntimeBindings } from './auth/betterAuthRuntime'
 import type { LunaNativeAgent } from './luna/nativeCloudflareAgent'
@@ -7,9 +9,10 @@ import { getAgentByName } from 'agents'
 import type { InternalChatJob } from './luna/internalChatTurn'
 import { lunaProviderConfigured, lunaProviderIdentity, type LunaProviderBindings } from './luna/providers/providerFactory'
 
-type Bindings = BetterAuthRuntimeBindings & LunaProviderBindings & {
+type Bindings = BetterAuthRuntimeBindings & LunaProviderBindings & MuseBindings & {
   DB?: D1Database; APP_ENV?: string; LUNA_INTERNAL_CHAT_ENABLED?: string;
   GROQ_API_KEY?: string; LUNA_MODEL?: string; RELEASE_SHA?: string;
+  LUNA_AGENT?: DurableObjectNamespace<LunaConversationDurableObject>
   LUNA_NATIVE?: DurableObjectNamespace<LunaNativeAgent>
   LUNA_THINK?: DurableObjectNamespace<LunaThinkAgent>; LUNA_RUNTIME?: string; LUNA_THINK_TENANT_IDS?:string
 }
@@ -73,17 +76,19 @@ export async function handleInternalChatApiRequest(request: Request, env: Bindin
     ])
     return json({resumed:true})
   }
-  const instance = think ? await getAgentByName(env.LUNA_THINK!,`${tenantId}:${moduleId}:${sessionId}`) : namespace.get(namespace.idFromName(`${tenantId}:${moduleId}:${sessionId}`))
+  const phone = (thread.external_thread_id ?? '').replace(/\D/g, '')
+  const muse = moduleId==='petshop' && museSelected(env,{tenantId,conversationId:sessionId,customerAddress:phone,phoneNumberId:'internal-no-whatsapp'})
+  if(muse&&!env.LUNA_AGENT)return json({code:'MUSE_AGENT_NOT_CONFIGURED'},503)
+  const instance = muse ? env.LUNA_AGENT!.get(env.LUNA_AGENT!.idFromName(`${tenantId}:${moduleId}:${sessionId}`)) : think ? await getAgentByName(env.LUNA_THINK!,`${tenantId}:${moduleId}:${sessionId}`) : namespace.get(namespace.idFromName(`${tenantId}:${moduleId}:${sessionId}`))
   if (statusMatch) return instance.fetch(new Request(`https://luna.internal/turns/${statusMatch[1]}`))
   if ((thread.status !== 'open' && !(think && thread.status === 'closed')) || thread.channel !== 'internal') return json({code: 'CHAT_NOT_IN_BOT_MODE'}, 409)
-  const phone = (thread.external_thread_id ?? '').replace(/\D/g, '')
   if (!/^\d{8,15}$/.test(phone)) return json({code: 'CHAT_CUSTOMER_PHONE_REQUIRED'}, 409)
-  if (think ? !env.AI : !lunaProviderConfigured(env)) return json({code: 'LUNA_PROVIDER_NOT_CONFIGURED'}, 503)
+  if (think && !muse ? !env.AI : !lunaProviderConfigured(env)) return json({code: 'LUNA_PROVIDER_NOT_CONFIGURED'}, 503)
   const session = await getBetterAuthSession(request, env)
   const principal = session?.user.id ? await env.DB!.prepare(`SELECT id FROM identity_principals WHERE provider='better-auth' AND subject=?1 AND status='active' LIMIT 1`).bind(session.user.id).first<{id: string}>() : null
   if (!principal) return json({code: 'UNAUTHENTICATED'}, 401)
   const job: InternalChatJob = {
-    kind: 'internal-chat', principalId: principal.id, message, releaseSha: env.RELEASE_SHA ?? 'local', ...(think ? {model:THINK_MODEL,provider:'workers-ai'} : lunaProviderIdentity(env)),
+    kind: 'internal-chat', principalId: principal.id, message, releaseSha: env.RELEASE_SHA ?? 'local', ...(think && !muse ? {model:THINK_MODEL,provider:'workers-ai'} : lunaProviderIdentity(env)),
     context: {tenantId, moduleId: 'petshop', conversationId: sessionId, customerAddress: phone,
       phoneNumberId: 'internal-no-whatsapp', sourceMessageId: body.clientMessageId as string,
       traceId: `internal:${body.clientMessageId}`, executionMode: 'staging'},

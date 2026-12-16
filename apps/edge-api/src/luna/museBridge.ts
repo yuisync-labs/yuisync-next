@@ -1,0 +1,108 @@
+import type { LunaExecutionContext, LunaProviderResponse } from './contracts'
+import { explicitConfirmation, museConfirmationReferences } from './commitProposal'
+import { FINISH_TURN } from './finishTurn'
+import { matchesToolSchema } from './toolSchema'
+import { museTenant,museSelected,parseMuseReply,json,uuid,identifier,secureEqual,isRecord,type MuseBindings,type MuseInput,type MuseResponse,type Confirmation } from './museProtocol'
+
+type Provider={model:string;museBridge?:boolean;operationalReplies?:boolean;complete(input:MuseInput):Promise<LunaProviderResponse & {requestLimit:number|null;tokenLimit?:number|null}>}
+type Pending={tenant:string;conversation:string;accept(kind:'tool'|'response',body:unknown):boolean}
+export class MuseStepBroker {
+  private pending=new Map<string,Pending>()
+  // No SQL or execution at this endpoint. It accepts exactly one intent for a
+  // currently waiting journaled step; the native Luna loop executes the tool.
+  async receive(body:unknown,kind:'tool'|'response'):Promise<Response>{
+    if(!isRecord(body)||!uuid(body.stepId))return json({code:'INVALID_STEP'},400)
+    const p=this.pending.get(body.stepId)
+    if(!p||p.tenant!==body.tenantId||p.conversation!==body.conversationId)return json({code:'STEP_EXPIRED'},410)
+    if(!p.accept(kind,body))return json({code:'INVALID_ACTION_OR_RESPONSE'},422)
+    this.pending.delete(body.stepId)
+    return json({accepted:true},202)
+  }
+  async step(env:MuseBindings,ctx:LunaExecutionContext,input:MuseInput,refs:readonly {proposal_id:string;proposal_version:number}[],deadline:number):Promise<MuseResponse>{
+    const config=museTenant(env,ctx.tenantId)
+    if(!config||!env.LUNA_AI_BUDGET||!museSelected(env,ctx))throw Error('MUSE_DISABLED')
+    if(Date.now()>=deadline)throw Error('MUSE_TIMEOUT')
+    const stepId=crypto.randomUUID()
+    const outputLimit=Math.min(input.maxCompletionTokens??800,800)
+    const confirmations:Confirmation[]=refs.map(r=>({...r,token:crypto.randomUUID()}))
+    const tools=input.tools.filter(t=>t.name!=='commit_confirmed_proposal'||confirmations.length>0)
+    const callbackOrigin=new URL(env.MUSE_CALLBACK_ORIGIN!).origin
+    const packet={version:1,tenantId:ctx.tenantId,conversationId:ctx.conversationId,stepId,sourceMessageId:ctx.sourceMessageId,expiresAt:deadline,
+      messages:input.messages,tools,confirmations,maxCompletionTokens:outputLimit,
+      callbacks:{tool:callbackOrigin+'/api/internal/muse/tool',response:callbackOrigin+'/api/internal/muse/response'}}
+    // Conservative byte bound plus message framing; Muse must honor the limit.
+    const bound=new TextEncoder().encode(JSON.stringify(packet)).length+1024+outputLimit
+    const budget=env.LUNA_AI_BUDGET.get(env.LUNA_AI_BUDGET.idFromName('muse:'+ctx.tenantId))
+    const charge=await budget.fetch('https://budget/muse-charge',{method:'POST',body:JSON.stringify({id:stepId,bound})})
+    await charge.arrayBuffer()
+    if(!charge.ok)throw Error('MUSE_BUDGET_UNAVAILABLE')
+    const remaining=deadline-Date.now()
+    if(remaining<=0)throw Error('MUSE_TIMEOUT')
+    const controller=new AbortController()
+    let timer:ReturnType<typeof setTimeout>|undefined
+    const started=Date.now()
+    try {
+      return await new Promise<MuseResponse>((resolve,reject)=>{
+        timer=setTimeout(()=>reject(Error('MUSE_TIMEOUT')),remaining)
+        this.pending.set(stepId,{tenant:ctx.tenantId,conversation:ctx.conversationId,accept:(kind,body)=>{
+          if(Date.now()>=deadline)return false
+          const parsed=parseMuseReply(body,kind,{...input,tools},confirmations,bound,outputLimit)
+          if(!parsed)return false
+          if(parsed.toolCalls.some(c=>!matchesToolSchema(JSON.parse(c.function.arguments),c.function.name==='finish_turn'?FINISH_TURN.parameters:tools.find(t=>t.name===c.function.name)!.parameters)))return false
+          resolve(parsed);return true
+        }})
+        void fetch(config.hook,{method:'POST',redirect:'error',signal:controller.signal,headers:{'content-type':'application/json','authorization':'Bearer '+config.key},body:JSON.stringify(packet)})
+          .then(async response=>{await response.body?.cancel();if(!response.ok)reject(Error('MUSE_HOOK_REJECTED'))})
+          .catch(()=>reject(Error('MUSE_HOOK_UNAVAILABLE')))
+      })
+    }finally{
+      if(timer!==undefined)clearTimeout(timer);this.pending.delete(stepId);controller.abort()
+      console.info('muse.step',{tenantId:ctx.tenantId,traceId:ctx.traceId,durationMs:Date.now()-started,reservedTokens:bound})
+    }
+  }
+}
+export function withMuse(fallback:Provider,env:MuseBindings,db:D1Database,ctx:LunaExecutionContext,broker?:MuseStepBroker):Provider{
+  if(!broker||!museSelected(env,ctx))return fallback
+  let fellBack=false,deadline=0,steps=0
+  const configured=Number(env.MUSE_TIMEOUT_MS??5000),timeout=Number.isFinite(configured)?Math.max(500,Math.min(15000,configured)):5000
+  return {model:'muse-agent/'+fallback.model,museBridge:true,operationalReplies:fallback.operationalReplies,async complete(input){
+    if(!fellBack&&steps++<5){
+      if(!deadline)deadline=Date.now()+timeout
+      try {
+        const last=[...input.messages].reverse().find(m=>m.role==='user')?.content??''
+        const refs=input.tools.some(t=>t.name==='commit_confirmed_proposal')&&
+          (explicitConfirmation(last,'')||/^confirmo /i.test(last.trim())||/^(sim|confirmo) .*para (entrega|retirada)[.! ]*$/i.test(last.trim()))
+          ?await museConfirmationReferences(db,ctx):[]
+        const result=await broker.step(env,ctx,input,refs,deadline)
+        console.info('muse.step.completed',{tenantId:ctx.tenantId,traceId:ctx.traceId,promptTokens:result.usage.promptTokens,completionTokens:result.usage.completionTokens})
+        return result
+      }catch {fellBack=true;console.info('muse.fallback',{tenantId:ctx.tenantId,traceId:ctx.traceId,reason:'bridge_unavailable'})}
+    }
+    // Continue the very same journal/SDK turn, retaining tool results and
+    // draft/commit receipts. Never restart from the original customer message.
+    return fallback.complete(input)
+  }}
+}
+
+export async function handleMuseCallback(request:Request,env:MuseBindings & {LUNA_AGENT?:DurableObjectNamespace}):Promise<Response|null>{
+  const match=/^\/api\/internal\/muse\/(tool|response)$/.exec(new URL(request.url).pathname)
+  if(!match)return null
+  if(env.APP_ENV!=='staging'||env.MUSE_ENABLED!=='true')return json({code:'NOT_FOUND'},404)
+  if(request.method!=='POST')return json({code:'METHOD_NOT_ALLOWED'},405)
+  const auth=request.headers.get('authorization')??''
+  if(!auth.startsWith('Bearer ')||auth.length>1024)return json({code:'UNAUTHORIZED'},401)
+  if(Number(request.headers.get('content-length'))>64*1024)return json({code:'TOO_LARGE'},413)
+  let body:unknown
+  try{const raw=await request.text();if(new TextEncoder().encode(raw).length>64*1024)return json({code:'TOO_LARGE'},413);body=JSON.parse(raw)}catch{return json({code:'INVALID_JSON'},400)}
+  if(!isRecord(body)||!identifier(body.tenantId)||!identifier(body.conversationId)||!uuid(body.stepId))return json({code:'INVALID_STEP'},400)
+  const config=museTenant(env,body.tenantId)
+  if(!config||!await secureEqual(config.key,auth.slice(7))||!config.conversations.includes(body.conversationId))return json({code:'UNAUTHORIZED'},401)
+  if(!env.LUNA_AGENT)return json({code:'NOT_CONFIGURED'},503)
+  const stub=env.LUNA_AGENT.get(env.LUNA_AGENT.idFromName(body.tenantId+':petshop:'+body.conversationId))
+  return stub.fetch('https://luna.internal/muse/'+match[1],{method:'POST',body:JSON.stringify(body)})
+}
+
+export async function museConversationActive(db:D1Database,ctx:LunaExecutionContext):Promise<boolean>{
+  const row=await db.prepare(`SELECT t.status AS thread_status,c.status AS luna_status FROM chat_threads t LEFT JOIN luna_conversations c ON c.tenant_id=t.tenant_id AND c.module_id=t.module_id AND c.conversation_id=t.id WHERE t.tenant_id=?1 AND t.module_id=?2 AND t.id=?3 LIMIT 1`).bind(ctx.tenantId,ctx.moduleId,ctx.conversationId).first<{thread_status:string;luna_status:string|null}>()
+  return row?.thread_status==='open'&&row.luna_status==='active'
+}

@@ -1,4 +1,5 @@
 import app from './app'
+import { handleMuseCallback } from './luna/museBridge'
 import { authorizePetshopRequest } from './operationAuthorization'
 import { resolveRequestId, requestRouteFamily } from './requestContext'
 import { emitEdgeLog } from './observability'
@@ -46,6 +47,8 @@ export { LunaNativeAgent } from './luna/preservedNativeAgent'
 
 async function dispatch(request: Request, env: EdgeEnv, context: ExecutionContext): Promise<Response> {
     const bindings = env as EdgeAppEnvironment['Bindings']
+    const museCallback=await handleMuseCallback(request,bindings)
+    if(museCallback)return museCallback
     const denied = await authorizePetshopRequest(request, bindings)
     if (denied) return denied
     const mutationProbe: Request | null = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)

@@ -1,3 +1,5 @@
+import { withMuse, museConversationActive, type MuseStepBroker } from './museBridge'
+import type { MuseBindings } from './museProtocol'
 import { runLunaTurn } from './runLunaTurn'
 import { createLunaProvider, lunaProviderIdentity } from './providers/providerFactory'
 import { recordProposalPresentation } from './proposalPresentation'
@@ -9,11 +11,11 @@ export type InternalChatJob = {
   kind: 'internal-chat'; context: LunaExecutionContext; principalId: string;
   message: string; releaseSha: string; model: string; provider?: string
 }
-export type NativeLunaBindings = EdgeEnv & {RELEASE_SHA?: string; GROQ_API_KEY?: string}
+export type NativeLunaBindings = EdgeEnv & MuseBindings & {RELEASE_SHA?: string; GROQ_API_KEY?: string}
 
 // No request, cookie, bearer token or API key is stored in the durable payload.
 // The authenticated Worker constructs it; queued execution rechecks authority.
-export async function executeInternalChatJob(job: InternalChatJob, env: NativeLunaBindings, journal: LunaTurnJournal) {
+export async function executeInternalChatJob(job: InternalChatJob, env: NativeLunaBindings, journal: LunaTurnJournal, broker?:MuseStepBroker) {
   const db = env.DB, ctx = job.context
   if (!db || env.APP_ENV !== 'staging' || env.LUNA_INTERNAL_CHAT_ENABLED !== 'true'
     || job.releaseSha !== (env.RELEASE_SHA ?? 'local') || job.model !== env.LUNA_MODEL
@@ -45,10 +47,12 @@ export async function executeInternalChatJob(job: InternalChatJob, env: NativeLu
     return (await readInbound())!
   }, readInbound)
   const positive = (value: string | undefined, fallback: number) => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : fallback
+  const provider=withMuse(createLunaProvider(env),env,db,ctx,broker)
   const result = await runLunaTurn({
-    database: db, context: ctx, provider: createLunaProvider(env), journal,
+    database: db, context: ctx, provider, journal,
     maxModelCalls: positive(env.LUNA_MAX_MODEL_CALLS_PER_TURN, 6), maxToolCalls: positive(env.LUNA_MAX_TOOL_CALLS_PER_TURN, 10), maxTokens: positive(env.LUNA_MAX_TOKENS_PER_TURN, 12000),
   })
+  if(provider.museBridge&&result.status!=='handoff'&&!await museConversationActive(db,ctx))return {...result,status:'handoff',reply:null,savedUserMessages:[saved]}
   if (result.reply) {
     const externalId = `internal-response:${ctx.sourceMessageId}`
     const readOutbound = () => db.prepare(`SELECT id FROM chat_messages WHERE tenant_id=?1 AND module_id='petshop' AND thread_id=?2 AND external_message_id=?3 LIMIT 1`).bind(ctx.tenantId, ctx.conversationId, externalId).first<{id: string}>().then(row => row?.id)

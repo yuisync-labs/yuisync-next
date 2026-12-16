@@ -1,3 +1,4 @@
+import { museConversationActive } from './museBridge'
 import type { LunaMessage, LunaProviderResponse, LunaTurnResult, LunaToolResult } from './contracts'
 import { LunaConversationRepository } from './conversationRepository'
 import { createLunaBudget, LunaBudgetError } from './quotaBudget'
@@ -19,6 +20,7 @@ import { LunaCheckpointError, LunaTurnSuspended, type LunaTurnJournal } from './
 
 type Provider = Readonly<{
   model: string
+  museBridge?: boolean
   operationalReplies?: boolean
   complete(input: { messages: readonly LunaMessage[]; tools: readonly LunaToolDefinition[]; maxCompletionTokens?: number; toolChoice?:'auto'|'required' }): Promise<LunaProviderResponse & { requestLimit: number | null; tokenLimit?: number | null }>
 }>
@@ -54,7 +56,7 @@ export async function runLunaTurn(input: {
     input.journal ? input.journal.run(key,value,operation,reconcile) : operation()
   const conversationStatus = await checkpoint('conversation',{},() => repository.ensureConversation(input.context))
   const emptyUsage = { modelCalls: 0, toolCalls: 0, promptTokens: 0, completionTokens: 0 }
-  if (conversationStatus === 'handoff' || conversationStatus === 'closed') {
+  if (conversationStatus === 'handoff' || conversationStatus === 'closed' || (input.provider.museBridge && !await museConversationActive(input.database,input.context))) {
     return { status: 'handoff', reply: null, proposalIds: [], committedOperationIds: [], traceId: input.context.traceId, errorCode: null, usage: emptyUsage }
   }
 
@@ -146,6 +148,10 @@ export async function runLunaTurn(input: {
         }
       },
       infer: async (request) => {
+      if(input.provider.museBridge&&!await museConversationActive(input.database,input.context)){
+        finalStatus='handoff';reply=null
+        return {content:null,toolCalls:[],usage:{promptTokens:0,completionTokens:0},rateLimit:{remainingRequests:null,remainingTokens:null,resetRequests:null,resetTokens:null}}
+      }
       await pacer.beforeModel()
       budget.beforeModel()
       let response
@@ -209,6 +215,10 @@ export async function runLunaTurn(input: {
       return response
       },
       execute: async (name, parsed, id, trustedContext) => {
+        if(input.provider.museBridge&&!await museConversationActive(input.database,input.context)){
+          finalStatus='handoff';reply=null
+          return {ok:false as const,code:'HUMAN_HANDOFF',retryable:false}
+        }
         const call = { id, function: { name } }
         budget.beforeTool()
         const args = parsed
@@ -291,7 +301,7 @@ export async function runLunaTurn(input: {
         return result
       },
     })
-    if (!reply) throw new LunaBudgetError('LUNA_MODEL_CALL_LIMIT')
+    if (!reply && (finalStatus as LunaTurnResult['status']) !== 'handoff') throw new LunaBudgetError('LUNA_MODEL_CALL_LIMIT')
   } catch (error) {
     if(error instanceof LunaCheckpointError||error instanceof LunaTurnSuspended)throw error
     if (error instanceof LunaBudgetError || (error instanceof LunaProviderError && error.rateLimited)) {
