@@ -1,10 +1,10 @@
-import type { LunaExecutionContext, LunaProviderResponse } from './contracts'
+import type { LunaExecutionContext, LunaProviderResponse, MuseStepReceipt } from './contracts'
 import { explicitConfirmation, museConfirmationReferences } from './commitProposal'
 import { FINISH_TURN } from './finishTurn'
 import { matchesToolSchema } from './toolSchema'
-import { museTenant,museSelected,parseMuseReply,json,uuid,identifier,secureEqual,isRecord,type MuseBindings,type MuseInput,type MuseResponse,type Confirmation } from './museProtocol'
+import { museTenant,museSelected,museTimeoutMs,parseMuseReply,json,uuid,identifier,secureEqual,isRecord,type MuseBindings,type MuseInput,type MuseResponse,type Confirmation } from './museProtocol'
 
-type Provider={model:string;museBridge?:boolean;operationalReplies?:boolean;complete(input:MuseInput):Promise<LunaProviderResponse & {requestLimit:number|null;tokenLimit?:number|null}>}
+type Provider={model:string;museBridge?:boolean;operationalReplies?:boolean;restoreMuseStep?(receipt:MuseStepReceipt):void;complete(input:MuseInput):Promise<LunaProviderResponse & {requestLimit:number|null;tokenLimit?:number|null}>}
 type Pending={tenant:string;conversation:string;accept(kind:'tool'|'response',body:unknown):boolean}
 export class MuseStepBroker {
   private pending=new Map<string,Pending>()
@@ -61,26 +61,51 @@ export class MuseStepBroker {
     }
   }
 }
+async function beforeMuseDeadline<T>(deadline:number,run:()=>Promise<T>):Promise<T>{
+  const remaining=deadline-Date.now()
+  if(remaining<=0)throw Error('MUSE_TIMEOUT')
+  let timer:ReturnType<typeof setTimeout>|undefined
+  try{return await Promise.race([run(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error('MUSE_TIMEOUT')),remaining)})])}
+  finally{if(timer!==undefined)clearTimeout(timer)}
+}
 export function withMuse(fallback:Provider,env:MuseBindings,db:D1Database,ctx:LunaExecutionContext,broker?:MuseStepBroker):Provider{
   if(!broker||!museSelected(env,ctx))return fallback
-  let fellBack=false,deadline=0,steps=0
-  const configured=Number(env.MUSE_TIMEOUT_MS??5000),timeout=Number.isFinite(configured)?Math.max(500,Math.min(15000,configured)):5000
-  return {model:'muse-agent/'+fallback.model,museBridge:true,operationalReplies:fallback.operationalReplies,async complete(input){
-    if(!fellBack&&steps++<5){
+  let fellBack=false,deadline=0,steps=0,reason:MuseStepReceipt['reason']
+  const timeout=museTimeoutMs(env.MUSE_TIMEOUT_MS)
+  const receipt=(route:MuseStepReceipt['route']):MuseStepReceipt=>({route,attempts:steps,deadlineMs:deadline,...(reason?{reason}:{})})
+  const logFallback=()=>console.info('muse.fallback',{tenantId:ctx.tenantId,traceId:ctx.traceId,reason})
+  return {model:'muse-agent/'+fallback.model,museBridge:true,operationalReplies:fallback.operationalReplies,
+    restoreMuseStep(saved){
+      // A resumed journal replays receipts instead of calling complete().
+      // Rehydrate the original wall-clock window and sticky fallback state.
+      steps=Math.max(steps,saved.attempts)
+      if(saved.deadlineMs)deadline=saved.deadlineMs
+      if(saved.route==='fallback'){fellBack=true;reason=saved.reason}
+    },
+    async complete(input){
+    if(!fellBack&&steps<5){
+      steps++
       if(!deadline)deadline=Date.now()+timeout
       try {
+        if(Date.now()>=deadline)throw Error('MUSE_TIMEOUT')
+        const result=await beforeMuseDeadline(deadline,async()=>{
         const last=[...input.messages].reverse().find(m=>m.role==='user')?.content??''
         const refs=input.tools.some(t=>t.name==='commit_confirmed_proposal')&&
           (explicitConfirmation(last,'')||/^confirmo /i.test(last.trim())||/^(sim|confirmo) .*para (entrega|retirada)[.! ]*$/i.test(last.trim()))
           ?await museConfirmationReferences(db,ctx):[]
-        const result=await broker.step(env,ctx,input,refs,deadline)
+        return broker.step(env,ctx,input,refs,deadline)
+        })
         console.info('muse.step.completed',{tenantId:ctx.tenantId,traceId:ctx.traceId,promptTokens:result.usage.promptTokens,completionTokens:result.usage.completionTokens})
-        return result
-      }catch {fellBack=true;console.info('muse.fallback',{tenantId:ctx.tenantId,traceId:ctx.traceId,reason:'bridge_unavailable'})}
-    }
-    // Continue the very same journal/SDK turn, retaining tool results and
-    // draft/commit receipts. Never restart from the original customer message.
-    return fallback.complete(input)
+        return {...result,museStep:receipt('muse')}
+      }catch(error){
+        fellBack=true
+        const code=error instanceof Error?error.message:''
+        reason=code==='MUSE_TIMEOUT'?'timeout':code==='MUSE_BUDGET_UNAVAILABLE'?'budget':'hook_unavailable'
+        logFallback()
+      }
+    }else if(!fellBack){fellBack=true;reason='step_limit';logFallback()}
+    // Continue the same journal/SDK turn, preserving all tool/commit receipts.
+    return {...await fallback.complete(input),museStep:receipt('fallback')}
   }}
 }
 

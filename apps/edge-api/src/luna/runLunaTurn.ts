@@ -1,5 +1,5 @@
 import { museConversationActive } from './museBridge'
-import type { LunaMessage, LunaProviderResponse, LunaTurnResult, LunaToolResult } from './contracts'
+import type { LunaMessage, LunaProviderResponse, LunaTurnResult, LunaToolResult, MuseStepReceipt } from './contracts'
 import { LunaConversationRepository } from './conversationRepository'
 import { createLunaBudget, LunaBudgetError } from './quotaBudget'
 import { LunaProviderError } from './providers/providerError'
@@ -21,6 +21,7 @@ import { LunaCheckpointError, LunaTurnSuspended, type LunaTurnJournal } from './
 type Provider = Readonly<{
   model: string
   museBridge?: boolean
+  restoreMuseStep?(receipt:MuseStepReceipt):void
   operationalReplies?: boolean
   complete(input: { messages: readonly LunaMessage[]; tools: readonly LunaToolDefinition[]; maxCompletionTokens?: number; toolChoice?:'auto'|'required' }): Promise<LunaProviderResponse & { requestLimit: number | null; tokenLimit?: number | null }>
 }>
@@ -95,6 +96,7 @@ export async function runLunaTurn(input: {
   let errorCode: string | null = null
   let finalRepairUsed = false
   let modelIndex = 0, prepareIndex = 0, replyIndex = 0
+  const bridge={museCalls:0,fallbackCalls:0,musePromptTokens:0,museCompletionTokens:0,fallbackPromptTokens:0,fallbackCompletionTokens:0,attemptedMuseSteps:0,fallbackReason:undefined as MuseStepReceipt['reason']}
   const completeReply = async (candidate: string, mode: string) => {
     // One authoritative presentation path for native termination, legacy
     // responses and fallback. Invalidated proposals never reach the customer.
@@ -105,7 +107,20 @@ export async function runLunaTurn(input: {
     finalStatus = summaries.length ? 'awaiting_confirmation' : reply ? 'replied' : 'failed'
   }
   const infer = async (request: Parameters<Provider['complete']>[0]) => {
-    try { return await checkpoint(`model:${modelIndex++}`,request,async () => ({...await input.provider.complete(request),receivedAtMs:Date.now()})) }
+    try {
+      const response=await checkpoint(`model:${modelIndex++}`,request,async () => ({...await input.provider.complete(request),receivedAtMs:Date.now()}))
+      if(response.museStep){
+        input.provider.restoreMuseStep?.(response.museStep)
+        bridge.attemptedMuseSteps=Math.max(bridge.attemptedMuseSteps,response.museStep.attempts)
+        if(response.museStep.route==='muse'){
+          bridge.museCalls++;bridge.musePromptTokens+=response.usage.promptTokens;bridge.museCompletionTokens+=response.usage.completionTokens
+        }else{
+          bridge.fallbackCalls++;bridge.fallbackPromptTokens+=response.usage.promptTokens;bridge.fallbackCompletionTokens+=response.usage.completionTokens
+          bridge.fallbackReason=response.museStep.reason
+        }
+      }
+      return response
+    }
     catch (error) {
       // An unusable completion can still have valid billed usage. Never turn
       // that known consumption into zero or force an unnecessary replay.
@@ -320,5 +335,5 @@ export async function runLunaTurn(input: {
   if(reply&&!errorCode)await checkpoint('final-memory',{reply,evidence},async () => {await prepareResponseMemory(input.database,input.context,reply!,buildVerifiedFacts(evidence),responseQuestion(reply!));return true})
   const outcome = errorCode ? `${finalStatus}:${errorCode}` : `${finalStatus}:${responseMode}`
   try { await checkpoint('final-usage',{usage,outcome},async () => {await repository.recordUsage({ context: input.context, model: input.provider.model, usage, outcome });return true}) } catch (error) { if(error instanceof LunaCheckpointError)throw error; /* operational result wins over telemetry */ }
-  return { status: finalStatus, reply, proposalIds: [...new Set(presented)], committedOperationIds: [...new Set(committed)], traceId: input.context.traceId, errorCode, usage }
+  return { ...(bridge.museCalls||bridge.fallbackCalls?{museMetrics:{...bridge,route:bridge.fallbackCalls?'fallback' as const:'muse' as const}}:{}),status: finalStatus, reply, proposalIds: [...new Set(presented)], committedOperationIds: [...new Set(committed)], traceId: input.context.traceId, errorCode, usage }
 }

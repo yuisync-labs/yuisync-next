@@ -49,8 +49,20 @@ export type LunaProviderUsage = Readonly<{
   completionTokens: number
 }>
 
+// Journaled with the model response (no prompt, credentials or callback token).
+export type MuseStepReceipt = Readonly<{
+  route:'muse'|'fallback'; attempts:number; deadlineMs:number;
+  reason?:'timeout'|'budget'|'hook_unavailable'|'step_limit';
+}>
+export type MuseTurnMetrics = Readonly<{
+  route:'muse'|'fallback'; museCalls:number; fallbackCalls:number;
+  musePromptTokens:number; museCompletionTokens:number;
+  fallbackPromptTokens:number; fallbackCompletionTokens:number;
+  attemptedMuseSteps:number; fallbackReason?:MuseStepReceipt['reason'];
+}>
 export type LunaProviderResponse = Readonly<{
   content: string | null
+  museStep?: MuseStepReceipt
   toolCalls: readonly LunaProviderToolCall[]
   usage: LunaProviderUsage
   rateLimit: Readonly<{
@@ -62,6 +74,7 @@ export type LunaProviderResponse = Readonly<{
 }>
 
 export type LunaTurnResult = Readonly<{
+  museMetrics?: MuseTurnMetrics
   status: 'replied' | 'awaiting_confirmation' | 'handoff' | 'quota_paused' | 'failed'
   reply: string | null
   proposalIds: readonly string[]

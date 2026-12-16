@@ -1,6 +1,6 @@
 import type { LunaExecutionContext, LunaProviderResponse, LunaToolDefinition, LunaMessage } from './contracts'
 
-export type MuseTenant = { key: string; hook: string; conversations: string[]; phones: string[]; whatsapp?: boolean }
+export type MuseTenant = { key: string; hook: string; conversations: string[]; controlConversations?: string[]; phones: string[]; whatsapp?: boolean }
 export type MuseBindings = {
   APP_ENV?: string; MUSE_ENABLED?: string; MUSE_TENANTS_JSON?: string; MUSE_CALLBACK_ORIGIN?: string;
   MUSE_DAILY_TOKENS?: string; MUSE_TIMEOUT_MS?: string; LUNA_AI_BUDGET?: DurableObjectNamespace
@@ -15,18 +15,36 @@ function https(value: unknown): value is string {
   if(typeof value!=='string')return false
   try { const url=new URL(value); return url.protocol==='https:'&&!url.username&&!url.password&&!url.hash } catch { return false }
 }
-export function museTenant(env:MuseBindings,tenant:string):MuseTenant|undefined {
-  if(env.APP_ENV!=='staging'||env.MUSE_ENABLED!=='true'||!identifier(tenant)||!https(env.MUSE_CALLBACK_ORIGIN))return
+function configuredMuseTenant(env:MuseBindings,tenant:string):MuseTenant|undefined {
+  if(env.APP_ENV!=='staging'||!identifier(tenant)||!https(env.MUSE_CALLBACK_ORIGIN))return
+  const origin=new URL(env.MUSE_CALLBACK_ORIGIN)
+  if(env.MUSE_CALLBACK_ORIGIN!==origin.origin)return
   try {
     const config=JSON.parse(env.MUSE_TENANTS_JSON??'{}') as Record<string,MuseTenant>
     const t=Object.hasOwn(config,tenant)?config[tenant]:undefined
     if(!t||typeof t.key!=='string'||t.key.length<32||!https(t.hook)||!Array.isArray(t.conversations)||!t.conversations.every(identifier)||!Array.isArray(t.phones)||!t.phones.every(p=>typeof p==='string'&&/^\d{8,15}$/.test(p)))return
+    if(t.whatsapp!==false || (t.controlConversations!==undefined && (!Array.isArray(t.controlConversations)||!t.controlConversations.every(identifier)||t.controlConversations.some(c=>t.conversations.includes(c)))))return
     return t
   } catch {return}
 }
+export function museTenant(env:MuseBindings,tenant:string):MuseTenant|undefined {
+  return env.MUSE_ENABLED==='true'?configuredMuseTenant(env,tenant):undefined
+}
+type SessionScope=Pick<LunaExecutionContext,'tenantId'|'conversationId'|'customerAddress'|'phoneNumberId'>
+// Even with the hook switched off, both synthetic arms keep the same journal,
+// provider and DO. Never move pending turn/status lookups to Think.
+export function museTestSession(env:MuseBindings,ctx:SessionScope):boolean {
+  const t=configuredMuseTenant(env,ctx.tenantId)
+  return !!t&&ctx.phoneNumberId==='internal-no-whatsapp'&&t.phones.includes(ctx.customerAddress.replace(/\D/g,''))&&
+    (t.conversations.includes(ctx.conversationId)||!!t.controlConversations?.includes(ctx.conversationId))
+}
+export function museTimeoutMs(value?:string):number {
+  const configured=Number(value??5000)
+  return Number.isFinite(configured)?Math.max(500,Math.min(60000,Math.trunc(configured))):5000
+}
 export function museSelected(env:MuseBindings,ctx:Pick<LunaExecutionContext,'tenantId'|'conversationId'|'customerAddress'|'phoneNumberId'>):boolean {
   const t=museTenant(env,ctx.tenantId)
-  return !!t&&t.conversations.includes(ctx.conversationId)&&t.phones.includes(ctx.customerAddress.replace(/\D/g,''))&&(ctx.phoneNumberId==='internal-no-whatsapp'||t.whatsapp===true)
+  return !!t&&t.conversations.includes(ctx.conversationId)&&t.phones.includes(ctx.customerAddress.replace(/\D/g,''))&&ctx.phoneNumberId==='internal-no-whatsapp'
 }
 export async function secureEqual(a:string,b:string):Promise<boolean>{
   const digest=async(s:string)=>new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))

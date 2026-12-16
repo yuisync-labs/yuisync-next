@@ -53,6 +53,25 @@ describe('Internal chat authenticated durable dispatch',()=>{
   expect((await handleInternalChatApiRequest(f.submit(payload),{...bindings,LUNA_THINK_TENANT_IDS:tenant}))?.status).toBe(202)
   expect(f.forward).toHaveBeenCalledOnce()
  })
+ it('routes both synthetic arms and disabled Muse to the same classic DO, not Think',async()=>{
+  const f=fixture(), control='native-api-control',now=Date.now()
+  await db.prepare(`INSERT INTO chat_threads(tenant_id,module_id,id,channel,external_thread_id,status,created_at_ms,updated_at_ms) VALUES(?1,'petshop',?2,'internal','5532999990002','open',?3,?3)`).bind(tenant,control,now).run()
+  const thinkForward=vi.fn(),thinkNamespace={idFromName:vi.fn(),get:vi.fn(()=>({fetch:thinkForward}))}
+  const bindings={...f.bindings,LUNA_RUNTIME:'think',LUNA_THINK:thinkNamespace,LUNA_AGENT:f.namespace,LUNA_PROVIDER:'groq',
+   LUNA_THINK_TENANT_IDS:'',MUSE_ENABLED:'true',MUSE_CALLBACK_ORIGIN:'https://fixture.invalid',
+   MUSE_TENANTS_JSON:JSON.stringify({[tenant]:{key:'x'.repeat(32),hook:'https://muse.invalid/hook',conversations:[thread],controlConversations:[control],phones:['5532999990001','5532999990002'],whatsapp:false}})}
+  for(const [sessionId,settings] of [[thread,bindings],[control,bindings],[thread,{...bindings,MUSE_ENABLED:'false'}]] as const){
+   const response=await handleInternalChatApiRequest(f.submit({sessionId,clientMessageId:'comparison-'+crypto.randomUUID(),message:'Olá'}),settings)
+   expect(response?.status).toBe(202)
+   await response!.json()
+   const forwarded=f.forward.mock.calls.at(-1)![0]
+   expect(await forwarded.json()).toMatchObject({provider:'groq',model:bindings.LUNA_MODEL,context:{conversationId:sessionId}})
+  }
+  const status=new Request(`https://fixture.invalid/api/chat/turns/latest?sessionId=${thread}`,{headers:{'x-tenant-id':tenant,'x-module-id':'petshop'}})
+  expect((await handleInternalChatApiRequest(status,{...bindings,MUSE_ENABLED:'false'}))?.status).toBe(202)
+  expect(f.forward.mock.calls.at(-1)![0].method).toBe('GET')
+  expect(thinkForward).not.toHaveBeenCalled()
+ })
  it('cannot enable internal testing in production even with the flag set',async()=>{
   const f=fixture()
   expect((await handleInternalChatApiRequest(f.submit({}),{...f.bindings,APP_ENV:'production'}))?.status).toBe(404)
