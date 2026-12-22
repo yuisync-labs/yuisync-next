@@ -115,6 +115,11 @@ async function patchServiceRules(request: Request, bindings: Bindings, serviceId
     return json({ code: 'INVALID_COMMISSION_RATE' }, 400)
   }
 
+  const duration = body.default_duration_min
+  if (duration !== undefined && (typeof duration !== 'number' || !Number.isInteger(duration) || duration < 15 || duration > 1440)) {
+    return json({ code: 'INVALID_SERVICE_DURATION' }, 400)
+  }
+
   const bathGrooming = current.group_type === 'banho_tosa'
   const minWeight = bathGrooming ? optionalNumber(body.min_weight_kg) : null
   const maxWeight = bathGrooming ? optionalNumber(body.max_weight_kg) : null
@@ -144,6 +149,7 @@ async function patchServiceRules(request: Request, bindings: Bindings, serviceId
         min_weight_grams=?9,
         max_weight_grams=?10,
         species_target=?7,
+        default_duration_min=COALESCE(?11,default_duration_min),
         updated_at_ms=?8
     WHERE tenant_id=?1 AND module_id=?2 AND id=?3
   `).bind(
@@ -157,6 +163,7 @@ async function patchServiceRules(request: Request, bindings: Bindings, serviceId
     now,
     minWeight === null ? null : Math.round(minWeight * 1000),
     maxWeight === null ? null : Math.round(maxWeight * 1000),
+    duration ?? null,
   ).run()
 
   const updated = await bindings.DB!.prepare(`

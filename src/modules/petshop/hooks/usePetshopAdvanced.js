@@ -8,6 +8,7 @@ import { normalizeCode, normalizeServices } from '../lib/petshopTeam'
 import { fetchAllServiceCatalogPages } from '../lib/serviceCatalogPagination'
 import { closeNativeCashRegister, loadNativeCashDashboard, localDayBounds } from '../lib/cashDashboardApi'
 import {
+  catalogAppointmentDuration,
   defaultServiceCommissionRate,
   serviceSpeciesTarget,
 } from '../lib/appointmentServices'
@@ -196,9 +197,7 @@ export function usePetshopAdvanced() {
           description: String(service.description || '').trim(),
           group_type: groupType,
           default_price: Number(service.default_price ?? service.price ?? 0),
-          default_duration_min: Math.max(15, Number(
-            service.default_duration_min ?? service.duration_min ?? 60
-          )),
+          default_duration_min: catalogAppointmentDuration(service),
           min_weight_kg: optionalWeight(service.min_weight_kg),
           max_weight_kg: optionalWeight(service.max_weight_kg),
           species_target: groupType === 'banho_tosa'
@@ -241,12 +240,11 @@ export function usePetshopAdvanced() {
           description: String(product.description || linked.description || '').trim(),
           group_type: groupType,
           default_price: Number(product.price ?? linked.default_price ?? 0),
-          default_duration_min: Math.max(15, Number(
-            linked.default_duration_min
-            ?? metadata.duration_min
-            ?? metadata.service_duration_min
-            ?? 60
-          )),
+          default_duration_min: catalogAppointmentDuration({
+            name: mergedForRules.name,
+            default_duration_min: linked.default_duration_min,
+            duration_min: metadata.duration_min ?? metadata.service_duration_min,
+          }),
           min_weight_kg: optionalWeight(
             linked.min_weight_kg
             ?? metadata.min_weight_kg
@@ -304,6 +302,7 @@ export function usePetshopAdvanced() {
       const updated = await updatePetshopServiceRules(payload.id, {
         tenantId: activeTenantId,
         moduleId,
+        default_duration_min: payload.default_duration_min,
         min_weight_kg: minWeightKg,
         max_weight_kg: maxWeightKg,
         species_target: speciesTarget,

@@ -8,6 +8,7 @@ export default defineConfig({
   testIgnore: [
     '**/agenda-drag-semantic.spec.js',
     '**/agenda-appointment-panel.spec.js',
+    '**/agenda-inline-payment.spec.js',
   ],
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),

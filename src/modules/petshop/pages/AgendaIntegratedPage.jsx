@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { affectsAgendaLayout } from './agendaDomWork'
 import AgendaResolvedPage from './AgendaResolvedPage'
 
 const LUNCH_START_MINUTES = 11 * 60
@@ -503,8 +504,12 @@ export function AgendaFluidRefinement() {
       }, 0)
     }
 
-    const observer = new MutationObserver(schedule)
-    observer.observe(document.body, { childList: true, subtree: true })
+    const observer = new MutationObserver((records) => {
+      if (records.some(affectsAgendaLayout)) schedule()
+    })
+    observer.observe(document.querySelector('.yuisync-agenda-page') || document.body, {
+      childList: true, characterData: true, subtree: true,
+    })
     document.addEventListener('click', onClickCapture, true)
     window.addEventListener('resize', schedule)
     schedule()

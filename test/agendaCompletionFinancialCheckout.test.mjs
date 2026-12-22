@@ -140,9 +140,11 @@ test('Agenda e checkout nativo de Ordens usam o fluxo financeiro compartilhado',
 
   assert.match(agenda, /handleCompletedAction/)
   assert.match(agenda, /Ver pagamento de/)
-  assert.match(agenda, /queueAppointmentCheckout\(appointment\)/)
+  assert.match(agenda, /onOpenPayment\?\.\(appointment, options\)/)
+  assert.doesNotMatch(agenda, /queueAppointmentCheckout|setPage\?\.\('ordens'\)/)
   assert.match(resolved, /appointmentCheckoutTotals\(updated, transportOptions\)/)
-  assert.match(resolved, /setPage\?\.\('ordens'\)/)
+  assert.match(resolved, /<AgendaPaymentDialog/)
+  assert.doesNotMatch(resolved, /queueAppointmentCheckout|setPage\?\.\('ordens'\)/)
   assert.match(panel, /readQueuedAppointmentCheckout\(\)/)
   assert.match(panel, /APPOINTMENT_CHECKOUT_EVENT/)
   assert.match(panel, /openCheckout\(entry\.appointment, entry\.totals\)/)

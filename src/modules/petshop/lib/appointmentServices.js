@@ -252,6 +252,32 @@ export function appointmentServiceCodes(appointment = {}) {
   return appointment.service_type ? [String(appointment.service_type)] : []
 }
 
+// The service catalog owns the duration. Weight/species determine eligibility,
+// not minutes; unconfigured single-bath variants share one fallback.
+export function catalogAppointmentDuration(service = {}) {
+  for (const value of [service.default_duration_min, service.duration_min, service.duration]) {
+    const minutes = Number(value)
+    if (Number.isInteger(minutes) && minutes > 0) return Math.max(15, minutes)
+  }
+  const name = stripAccents(service.name || service.label || service.code || service.value)
+  return /\bbanho\b/.test(name) && !TOSA_PATTERN.test(name)
+    && !VETERINARY_PATTERN.test(name) && !GROOMING_COMPLEMENT_PATTERN.test(name) ? 50 : 60
+}
+
+// Same exact seed signatures as migration 20260721009000, additionally
+// protecting explicit species/weight variants. Never delete historical rows.
+export function isLegacyGenericBathSeed(service = {}) {
+  if (service.service_source === 'product' || service.source_product_id
+      || service.min_weight_kg != null || service.max_weight_kg != null
+      || (service.species_target && service.species_target !== 'all')) return false
+  const code = service.code ?? service.value
+  const name = service.name ?? service.label
+  const price = Number(service.default_price ?? service.price)
+  const minutes = Number(service.default_duration_min ?? service.duration)
+  return (code === 'banho' && name === 'Banho' && price === 60 && minutes === 60)
+    || (code === 'banho_e_tosa' && name === 'Banho e Tosa' && price === 120 && minutes === 90)
+}
+
 export function calculateAppointmentServiceTotals(serviceCodes = [], services = []) {
   const byCode = new Map((services || []).map((service) => [String(service.value || service.code), service]))
   const selected = [...new Set((serviceCodes || []).filter(Boolean))]
@@ -261,7 +287,7 @@ export function calculateAppointmentServiceTotals(serviceCodes = [], services = 
   return {
     services: selected,
     price: selected.reduce((sum, service) => sum + Number(service.price ?? service.default_price ?? 0), 0),
-    duration: selected.reduce((sum, service) => sum + Math.max(15, Number(service.duration ?? service.default_duration_min ?? 60)), 0),
+    duration: selected.reduce((sum, service) => sum + catalogAppointmentDuration(service), 0),
   }
 }
 

@@ -5,10 +5,6 @@ import { useAuthCtx } from '../../../context/AuthContext'
 import { fmtCurrency, todayISO } from '../../../lib/supabase'
 import { receiptShell, writeAndPrint } from '../../../lib/agendaReceiptPrint'
 import {
-  normalizeServiceDurations,
-  resolvePetshopServiceDuration,
-} from '../../../../shared/petshopOperations'
-import {
   appointmentInterval,
   appointmentPriceBreakdown,
   chooseAgendaSlot,
@@ -22,7 +18,9 @@ import {
   slotTimeFromAria,
   transportFeeForMode,
 } from './agendaOperationalCore'
-import { appointmentCheckoutTotals, queueAppointmentCheckout } from './appointmentCheckoutFlow'
+import { appointmentCheckoutTotals } from './appointmentCheckoutFlow'
+import AgendaPaymentDialog from './AgendaPaymentDialog'
+import { agendaMutationScope, indexAgendaCards } from './agendaDomWork'
 import './AgendaResolvedPage.css'
 
 const NON_OPERATIONAL_STATUSES = new Set(['cancelado', 'no_show'])
@@ -59,7 +57,7 @@ function findScrollableAncestor(element) {
   return document.scrollingElement || document.documentElement
 }
 
-function ResolvedAgendaOperations({ setPage, agendaPeriod, refreshVersion }) {
+function ResolvedAgendaOperations({ onOpenPayment, agendaPeriod, refreshVersion }) {
   const { storeSettings, activeTenantId } = useAuthCtx()
   const {
     appointments,
@@ -161,16 +159,15 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod, refreshVersion }) {
         setNotice('Atendimento coberto pelo pacote. Nenhuma nova venda foi criada.')
         return
       }
-      queueAppointmentCheckout(updated)
-      setNotice('Atendimento concluído. Abrindo pagamento…')
-      setPage?.('ordens')
+      setNotice('')
+      onOpenPayment(updated, { reconciled: true })
     } catch (error) {
       setNotice(error?.message || 'Nao foi possivel concluir o agendamento.')
     } finally {
       completingRef.current = false
       setCompletingId('')
     }
-  }, [printAppointment, setPage, transportOptions, updateStatus])
+  }, [printAppointment, onOpenPayment, transportOptions, updateStatus])
 
   const cancelAppointment = useCallback(async (appointmentId) => {
     setNotice('')
@@ -213,6 +210,7 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod, refreshVersion }) {
     const pageRoot = document.querySelector('.page')
     if (!pageRoot) return undefined
     let syncFrame = 0
+    let fullSyncPending = false
     let reloadTimer = 0
     let disposed = false
     let dragMoveFrame = 0
@@ -381,19 +379,6 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod, refreshVersion }) {
         `
       }
 
-      const durations = normalizeServiceDurations(storeSettings?.petshop_service_durations)
-      modal.querySelectorAll('[role="listbox"][aria-label="Servicos encontrados"] button').forEach((button) => {
-        const spans = button.querySelectorAll('span')
-        const label = spans.length >= 2 ? spans[spans.length - 2]?.textContent : ''
-        const detail = spans.length ? spans[spans.length - 1] : null
-        if (!label || !detail || !/\d+\s*min/i.test(detail.textContent || '')) return
-        const duration = resolvePetshopServiceDuration({
-          service: { label },
-          durations,
-          fallbackMin: Number((detail.textContent || '').match(/(\d+)\s*min/i)?.[1] || 60),
-        })
-        detail.textContent = String(detail.textContent).replace(/\d+\s*min/i, `${duration} min`)
-      })
     }
 
     const compactCard = (card, trigger) => {
@@ -443,14 +428,14 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod, refreshVersion }) {
         return
       }
 
-      const candidates = [...pageRoot.querySelectorAll('button.w-full.text-left')]
+      const byId = indexAgendaCards(pageRoot)
+      let candidates
       const usedCards = new Set()
 
       operationalAppointments.forEach((appointment) => {
-        const nativeCard = [...pageRoot.querySelectorAll('[data-yuisync-native-appointment-id]')]
-          .find((node) => node.dataset.yuisyncNativeAppointmentId === String(appointment.id))
+        const nativeCard = byId.get(String(appointment.id))
         const statusLabel = statusBadge(appointment.status).label
-        const trigger = nativeCard?.querySelector(':scope > button.w-full.text-left') || findAgendaCardCandidate(candidates, {
+        const trigger = nativeCard?.querySelector(':scope > button.w-full.text-left') || findAgendaCardCandidate(candidates ??= [...pageRoot.querySelectorAll('button.w-full.text-left')], {
           interval: appointmentInterval(appointment),
           petName: appointment?.pets?.pet_name || 'pet',
           statusLabel,
@@ -476,7 +461,7 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod, refreshVersion }) {
         const prices = appointmentPriceBreakdown(appointment, transportOptions)
         const priceSpan = [...trigger.querySelectorAll('span')]
           .find((element) => /^r\$\s*/i.test(String(element.textContent || '').trim()))
-        if (priceSpan) priceSpan.textContent = fmtCurrency(prices.total)
+        if (priceSpan && priceSpan.textContent !== fmtCurrency(prices.total)) priceSpan.textContent = fmtCurrency(prices.total)
 
         let actions = card.querySelector('[data-yuisync-resolved-actions]')
         if (!actions) {
@@ -505,9 +490,16 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod, refreshVersion }) {
       syncModal()
     }
 
-    const scheduleSync = () => {
+    const scheduleSync = (scope = 'page') => {
+      if (scope !== 'modal') fullSyncPending = true
       if (syncFrame) return
-      syncFrame = requestAnimationFrame(syncCards)
+      syncFrame = requestAnimationFrame(() => {
+        syncFrame = 0
+        const needsCards = fullSyncPending
+        fullSyncPending = false
+        if (needsCards) syncCards()
+        else syncModal()
+      })
     }
 
     const scheduleOperationalReload = () => {
@@ -660,9 +652,18 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod, refreshVersion }) {
     window.addEventListener('yuisync:appointments-sync', onLocalMutation)
     syncCards()
     scheduleOperationalReload()
-    const observer = new MutationObserver(() => {
-      scheduleSync()
-      scheduleOperationalReload()
+    const observer = new MutationObserver((records) => {
+      let modalChanged = false
+      for (const record of records) {
+        const scope = agendaMutationScope(record)
+        if (scope === 'page') {
+          scheduleSync()
+          scheduleOperationalReload()
+          return
+        }
+        if (scope === 'modal') modalChanged = true
+      }
+      if (modalChanged) scheduleSync('modal')
     })
     observer.observe(pageRoot, { childList: true, subtree: true })
     pageRoot.addEventListener('pointerdown', onPointerDown)
@@ -705,6 +706,14 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod, refreshVersion }) {
 }
 
 export default function AgendaResolvedPage({ setPage }) {
+  const { activeTenantId } = useAuthCtx()
+  const [payment, setPayment] = useState(null)
+  const openPayment = useCallback((appointment, { reconciled = false } = {}) => {
+    if (appointment?.id && activeTenantId && (!appointment.tenant_id || appointment.tenant_id === activeTenantId)) {
+      setPayment({ tenantId: activeTenantId, appointment, reconciled })
+    }
+  }, [activeTenantId])
+  useEffect(() => { setPayment(null) }, [activeTenantId])
   const [agendaPeriod, setAgendaPeriod] = useState('day')
   const [refreshVersion, setRefreshVersion] = useState(0)
 
@@ -712,11 +721,15 @@ export default function AgendaResolvedPage({ setPage }) {
     <>
       <AgendaPage
         setPage={setPage}
+        onOpenPayment={openPayment}
         agendaPeriod={agendaPeriod}
         onAgendaPeriodChange={setAgendaPeriod}
         onRefresh={() => setRefreshVersion((version) => version + 1)}
       />
-      <ResolvedAgendaOperations setPage={setPage} agendaPeriod={agendaPeriod} refreshVersion={refreshVersion} />
+      <ResolvedAgendaOperations onOpenPayment={openPayment} agendaPeriod={agendaPeriod} refreshVersion={refreshVersion} />
+      {payment && payment.tenantId === activeTenantId && (
+        <AgendaPaymentDialog key={payment.tenantId + ":" + payment.appointment.id} appointment={payment.appointment} reconciled={payment.reconciled} tenantId={payment.tenantId} onClose={() => setPayment(null)} />
+      )}
     </>
   )
 }
