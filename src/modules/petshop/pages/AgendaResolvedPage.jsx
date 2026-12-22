@@ -59,10 +59,12 @@ function findScrollableAncestor(element) {
   return document.scrollingElement || document.documentElement
 }
 
-function ResolvedAgendaOperations({ setPage, agendaPeriod }) {
-  const { storeSettings } = useAuthCtx()
+function ResolvedAgendaOperations({ setPage, agendaPeriod, refreshVersion }) {
+  const { storeSettings, activeTenantId } = useAuthCtx()
   const {
     appointments,
+    loading,
+    error,
     load,
     update,
     updateStatus,
@@ -70,6 +72,9 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod }) {
     statusBadge,
   } = useAppointments()
   const [selectedDate, setSelectedDate] = useState(todayISO())
+  // The DOM observer is recreated after each response. Keep its retry budget
+  // outside that effect, private to this shop/date, until an explicit refresh.
+  const reloadBudget = useMemo(() => ({ attempts: 0, pending: false }), [activeTenantId, selectedDate, agendaPeriod, refreshVersion])
   const [notice, setNotice] = useState('')
   const completingRef = useRef(false)
   const [completingId, setCompletingId] = useState('')
@@ -91,7 +96,7 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod }) {
 
   useEffect(() => {
     void load({ date: selectedDate })
-  }, [load, selectedDate])
+  }, [load, selectedDate, refreshVersion])
 
   const printAppointment = useCallback((appointment) => {
     const pet = appointment?.pets || {}
@@ -209,9 +214,7 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod }) {
     if (!pageRoot) return undefined
     let syncFrame = 0
     let reloadTimer = 0
-    let reloadPending = false
-    let lastUnresolvedSignature = ''
-    let unresolvedAttempts = 0
+    let disposed = false
     let dragMoveFrame = 0
 
     const syncDate = () => {
@@ -508,32 +511,19 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod }) {
     }
 
     const scheduleOperationalReload = () => {
-      if (!isDailyAgenda() || reloadPending || reloadTimer) return
-      const unresolved = [...pageRoot.querySelectorAll('[data-yuisync-native-agenda-card="true"]:not(.yuisync-resolved-card)')]
-      if (!unresolved.length) {
-        lastUnresolvedSignature = ''
-        unresolvedAttempts = 0
-        return
-      }
-      const signature = unresolved
-        .map((card) => card.dataset.yuisyncNativeAppointmentId || '')
-        .filter(Boolean)
-        .sort()
-        .join('|')
-      if (signature === lastUnresolvedSignature && unresolvedAttempts >= 2) return
-      if (signature !== lastUnresolvedSignature) {
-        lastUnresolvedSignature = signature
-        unresolvedAttempts = 0
-      }
-      unresolvedAttempts += 1
+      if (!isDailyAgenda() || loading || error || reloadBudget.pending || reloadTimer) return
+      if (reloadBudget.attempts >= 2) return
+      if (!pageRoot.querySelector('[data-yuisync-native-agenda-card="true"]:not(.yuisync-resolved-card)')) return
       reloadTimer = window.setTimeout(async () => {
         reloadTimer = 0
-        reloadPending = true
+        if (disposed || reloadBudget.pending || reloadBudget.attempts >= 2) return
+        reloadBudget.attempts += 1
+        reloadBudget.pending = true
         try {
           await load({ date: selectedDate })
         } finally {
-          reloadPending = false
-          scheduleSync()
+          reloadBudget.pending = false
+          if (!disposed) scheduleSync()
         }
       }, 120)
     }
@@ -662,6 +652,12 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod }) {
       if (event.target?.matches?.('select[aria-label="Transporte do pet"]')) syncModal()
     }
 
+    const onLocalMutation = (event) => {
+      if (!activeTenantId || event.detail?.tenantId !== activeTenantId || event.detail?.moduleId !== 'petshop') return
+      reloadBudget.attempts = 0
+      if (error && !loading && !reloadBudget.pending && isDailyAgenda()) void load({ date: selectedDate })
+    }
+    window.addEventListener('yuisync:appointments-sync', onLocalMutation)
     syncCards()
     scheduleOperationalReload()
     const observer = new MutationObserver(() => {
@@ -678,6 +674,8 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod }) {
     document.addEventListener('change', onChange)
 
     return () => {
+      disposed = true
+      window.removeEventListener('yuisync:appointments-sync', onLocalMutation)
       if (syncFrame) cancelAnimationFrame(syncFrame)
       stopDragMove()
       if (reloadTimer) window.clearTimeout(reloadTimer)
@@ -692,7 +690,7 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod }) {
       resetDrag()
       pageRoot.querySelectorAll('[data-yuisync-resolved-actions], [data-yuisync-print-day]').forEach((node) => node.remove())
     }
-  }, [agendaPeriod, cancelAppointment, completeAppointment, completingId, load, moveAppointment, operationalAppointments, printAppointment, printDay, selectedDate, statusBadge, storeSettings?.petshop_service_durations, transportOptions])
+  }, [activeTenantId, agendaPeriod, loading, error, reloadBudget, cancelAppointment, completeAppointment, completingId, load, moveAppointment, operationalAppointments, printAppointment, printDay, selectedDate, statusBadge, storeSettings?.petshop_service_durations, transportOptions])
 
   return notice ? (
     <button
@@ -708,6 +706,7 @@ function ResolvedAgendaOperations({ setPage, agendaPeriod }) {
 
 export default function AgendaResolvedPage({ setPage }) {
   const [agendaPeriod, setAgendaPeriod] = useState('day')
+  const [refreshVersion, setRefreshVersion] = useState(0)
 
   return (
     <>
@@ -715,8 +714,9 @@ export default function AgendaResolvedPage({ setPage }) {
         setPage={setPage}
         agendaPeriod={agendaPeriod}
         onAgendaPeriodChange={setAgendaPeriod}
+        onRefresh={() => setRefreshVersion((version) => version + 1)}
       />
-      <ResolvedAgendaOperations setPage={setPage} agendaPeriod={agendaPeriod} />
+      <ResolvedAgendaOperations setPage={setPage} agendaPeriod={agendaPeriod} refreshVersion={refreshVersion} />
     </>
   )
 }

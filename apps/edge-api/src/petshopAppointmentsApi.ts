@@ -87,13 +87,13 @@ function hasModuleAccess(role: string, rawPermissions: string | null, moduleId: 
   }
 }
 
-async function resolveScope(request: Request, bindings: Bindings): Promise<{ scope?: Scope; error?: Response }> {
+async function resolveScope(request: Request, bindings: Bindings, getSession = getBetterAuthSession): Promise<{ scope?: Scope; error?: Response }> {
   if (!bindings.DB) return { error: json({ code: 'DATABASE_NOT_CONFIGURED' }, 503) }
   const tenantId = text(request.headers.get('x-tenant-id'))
   const moduleId = text(request.headers.get('x-module-id')).toLowerCase()
   if (!ID.test(tenantId) || moduleId !== 'petshop') return { error: json({ code: 'INVALID_SCOPE' }, 400) }
 
-  const session = await getBetterAuthSession(request, bindings)
+  const session = await getSession(request, bindings)
   const userId = text(session?.user?.id)
   if (!userId) return { error: json({ code: 'UNAUTHENTICATED' }, 401) }
 
@@ -233,8 +233,8 @@ const APPOINTMENT_READ_SQL = `
   LEFT JOIN transport_options o ON o.tenant_id=t.tenant_id AND o.module_id=t.module_id AND o.id=t.option_id
 `
 
-async function readAppointments(request: Request, bindings: Bindings, appointmentId?: string): Promise<Response> {
-  const resolved = await resolveScope(request, bindings)
+async function readAppointments(request: Request, bindings: Bindings, appointmentId?: string, getSession = getBetterAuthSession): Promise<Response> {
+  const resolved = await resolveScope(request, bindings, getSession)
   if (resolved.error) return resolved.error
   const scope = resolved.scope!
   const url = new URL(request.url)
@@ -354,14 +354,14 @@ async function removeAppointment(request: Request, bindings: Bindings, appointme
   return json({ deleted: true, appointment_id: appointmentId })
 }
 
-export async function handlePetshopAppointmentsApiRequest(request: Request, bindings: Bindings): Promise<Response | null> {
+export async function handlePetshopAppointmentsApiRequest(request: Request, bindings: Bindings, getSession = getBetterAuthSession): Promise<Response | null> {
   const { pathname } = new URL(request.url)
   const collection = /^\/api\/petshop\/appointments\/?$/.test(pathname)
   const match = /^\/api\/petshop\/appointments\/([^/]+)\/?$/.exec(pathname)
   if (!collection && !match) return null
   const appointmentId = match ? decodeURIComponent(match[1]) : undefined
   if (appointmentId && !ID.test(appointmentId)) return json({ code: 'INVALID_APPOINTMENT' }, 400)
-  if (request.method === 'GET') return readAppointments(request, bindings, appointmentId)
+  if (request.method === 'GET') return readAppointments(request, bindings, appointmentId, getSession)
   if (request.method === 'POST' && collection) return mutateAppointment(request, bindings)
   if (request.method === 'PATCH' && appointmentId) return mutateAppointment(request, bindings, appointmentId)
   if (request.method === 'DELETE' && appointmentId) return removeAppointment(request, bindings, appointmentId)

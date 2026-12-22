@@ -7,7 +7,7 @@ import { handleChatQualityApiRequest } from './chatQualityApi'
 import { handleInternalChatApiRequest } from './internalChatApi'
 import { handleAiLabApiRequest } from './aiLabApi'
 import { handleAppApiRequest } from './appApi'
-import { handleBetterAuthRequest } from './auth/betterAuthRuntime'
+import { getBetterAuthSession, handleBetterAuthRequest } from './auth/betterAuthRuntime'
 import { handleAppointmentBillingIntentCompat } from './appointmentBillingIntentCompat'
 import { handleAppointmentFinancialReopenApi } from './appointmentFinancialReopenApi'
 import { handleAppointmentResponsibleAssignmentApi } from './appointmentResponsibleAssignmentApi'
@@ -46,7 +46,11 @@ export { LunaNativeAgent } from './luna/preservedNativeAgent'
 
 async function dispatch(request: Request, env: EdgeEnv, context: ExecutionContext): Promise<Response> {
     const bindings = env as EdgeAppEnvironment['Bindings']
-    const denied = await authorizePetshopRequest(request, bindings)
+    // Only the incoming Request in this dispatch owns this promise. Never retain
+    // sessions, membership decisions or appointment responses between requests.
+    let sessionRead: ReturnType<typeof getBetterAuthSession> | undefined
+    const sessionForThisRequest = () => (sessionRead ??= getBetterAuthSession(request, bindings))
+    const denied = await authorizePetshopRequest(request, bindings, sessionForThisRequest)
     if (denied) return denied
     const mutationProbe: Request | null = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)
       ? request.clone() as Request
@@ -140,7 +144,7 @@ async function dispatch(request: Request, env: EdgeEnv, context: ExecutionContex
     const responsibleAssignmentResponse = await handleAppointmentResponsibleAssignmentApi(request, bindings)
     if (responsibleAssignmentResponse) return respond(responsibleAssignmentResponse)
 
-    const petshopAppointmentsResponse = await handlePetshopAppointmentsApiRequest(request, bindings)
+    const petshopAppointmentsResponse = await handlePetshopAppointmentsApiRequest(request, bindings, sessionForThisRequest)
     if (petshopAppointmentsResponse) return respond(petshopAppointmentsResponse)
 
     const petshopClientsResponse = await handlePetshopClientsApiRequest(request, bindings)
