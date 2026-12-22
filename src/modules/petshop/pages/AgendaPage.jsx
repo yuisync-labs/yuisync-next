@@ -1564,7 +1564,7 @@ export function AgendaTimelineView({
   )
 }
 
-export default function AgendaPage({ setPage, agendaPeriod: controlledAgendaPeriod, onAgendaPeriodChange }) {
+export default function AgendaPage({ setPage, agendaPeriod: controlledAgendaPeriod, onAgendaPeriodChange, onRefresh }) {
   const { appointments, loading, load, create, update, updateStatus, remove, serviceLabel: legacyServiceLabel, statusBadge } =
     useAppointments()
   const { clients: pets, load: loadPets, search: searchPets } = useClients({ syncPetshopDirectory: true })
@@ -1793,7 +1793,7 @@ export default function AgendaPage({ setPage, agendaPeriod: controlledAgendaPeri
           </Card>
         )}
 
-        <button onClick={reloadCurrentView}
+        <button onClick={() => { onRefresh?.(); reloadCurrentView() }}
           className="btn btn-ghost btn-sm btn-icon yuisync-agenda-refresh" title="Atualizar">
           <RefreshCw size={14} className={loading ? 'animate-spin' : ''}/>
         </button>
