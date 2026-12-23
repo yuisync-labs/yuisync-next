@@ -381,7 +381,7 @@ function ReceiptModal({ appt, onClose, serviceLabel, staffById = new Map() }) {
 }
 
 // ── Modal de Agendamento ──────────────────────────────────────────────────────
-export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRepeat, repeatNotice, onReceipt, onRefreshSubscriptions, onManagePets, pets, services = SERVICES, subscriptions = [], staff = [], deliveryStaff = [], transportOptions = [], onSearchClients, appointments = [], slotCapacity = MANUAL_SLOT_CAPACITY }) {
+export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRepeat, repeatNotice, onReceipt, loadPetPackages, onManagePets, pets, services = SERVICES, subscriptions = [], staff = [], deliveryStaff = [], transportOptions = [], onSearchClients, onRefreshDirectory, directoryLoading = false, directoryError, appointments = [], slotCapacity = MANUAL_SLOT_CAPACITY }) {
   const isEdit = !!appt?.id
   const repeating = Boolean(appt?.repeatFrom)
   const now = new Date()
@@ -461,9 +461,33 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
     : null
   const remotePets = currentRemoteSearch?.pets
   const searchingClients = currentRemoteSearch?.loading
+  const [petPackageRead, setPetPackageRead] = useState(null)
+  const [packageRevision, setPackageRevision] = useState(0)
+  const requestedPet = loadPetPackages && serviceGroup === 'banho_tosa' ? form.pet_id : null
+  useEffect(() => {
+    if (!requestedPet) return
+    let active = true
+    const refresh = () => { if (document.visibilityState === 'visible') setPackageRevision(n => n + 1) }
+    document.addEventListener('visibilitychange', refresh)
+    // Defer until the effect has survived a React Strict Mode probe.
+    Promise.resolve().then(async () => {
+      if (!active) return
+      try {
+        const rows = await loadPetPackages({ agendaPetId: requestedPet })
+        if (active) setPetPackageRead({ pet: requestedPet, loader: loadPetPackages, revision: packageRevision, rows })
+      } catch {
+        if (active) setPetPackageRead({ pet: requestedPet, loader: loadPetPackages, revision: packageRevision, error: true })
+      }
+    })
+    return () => { active = false; document.removeEventListener('visibilitychange', refresh) }
+  }, [loadPetPackages, requestedPet, packageRevision])
+  const currentRead = requestedPet && petPackageRead?.pet === requestedPet && petPackageRead.loader === loadPetPackages && petPackageRead.revision === packageRevision ? petPackageRead : null
+  const packagePending = Boolean(requestedPet && !currentRead)
+  const packageFailed = Boolean(requestedPet && currentRead?.error)
+  const currentPackageRows = requestedPet ? currentRead?.rows : subscriptions
   const activeSubscriptions = useMemo(
-    () => activeSubscriptionsForClient(subscriptions, form.pet_id),
-    [subscriptions, form.pet_id],
+    () => activeSubscriptionsForClient(currentPackageRows, form.pet_id),
+    [currentPackageRows, form.pet_id],
   )
   const packageUsage = useMemo(
     () => buildCombinedCatalogUsageSummary(activeSubscriptions, services),
@@ -546,7 +570,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
   }, [pets, remotePets, selectedClient, form.pet_id])
 
   useEffect(() => {
-    if (!clientPickerOpen || !onSearchClients || petSearch.length < 2 || deferredPetSearch !== petSearch || localMatches.length) {
+    if (!clientPickerOpen || directoryLoading || !onSearchClients || petSearch.length < 2 || deferredPetSearch !== petSearch || localMatches.length) {
       setRemoteSearch(null)
       return
     }
@@ -569,7 +593,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
       active = false
       clearTimeout(timer)
     }
-  }, [clientPickerOpen, deferredPetSearch, localMatches.length, onSearchClients, petSearch])
+  }, [clientPickerOpen, directoryLoading, deferredPetSearch, localMatches.length, onSearchClients, petSearch])
 
   useEffect(() => {
     if (!clientPickerOpen && !servicePickerOpen) return undefined
@@ -592,6 +616,8 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
   }
 
   const selectClient = (pet) => {
+    if (pet.id !== form.pet_id) setPetPackageRead(null)
+    else if (requestedPet) setPackageRevision(n => n + 1) // explicit reselection: another desk may have used the credit
     setForm((current) => {
       const next = { ...current, pet_id: pet.id, pet_search: '' }
       if (current.pet_id === pet.id) return next
@@ -645,6 +671,15 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
     return { ...next, transport_mode: 'cliente_leva', transport_choice: 'unset', delivery_staff_key: '' }
   }
 
+  // A preselected service may be present before its scoped package request
+  // returns. Apply the covered round-trip only if the operator hasn't chosen.
+  useEffect(() => {
+    if (!currentRead || currentRead.error || isEdit) return
+    setForm(current => current.pet_id === currentRead.pet && current.transport_choice !== 'manual'
+      ? withPackageTransport(current, current.service_codes, roundTripCodes, selectedPet)
+      : current)
+  }, [currentRead, isEdit, roundTripCodes, selectedPet])
+
   const addService = (serviceCode) => {
     setForm((current) => withPackageTransport(current, [...new Set([...current.service_codes, serviceCode])]))
     setServiceSearch('')
@@ -667,7 +702,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
   }
 
   async function handleSubmit() {
-    if (savingRef.current) return
+    if (savingRef.current || packagePending || packageFailed) return
     if (form.transport_choice === 'package') return setErr('Confirme a tarifa do MotoDog sugerido ou escolha Cliente traz e busca.')
     if (!form.pet_id) return setErr('Selecione um cliente/pet')
     if (!form.service_codes.length) return setErr('Selecione pelo menos um servico')
@@ -714,11 +749,6 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
       const saved = isEdit ? await onUpdate(appt.id, payload) : await onCreate(payload)
       onClose()
       if (completing && saved?.status === 'concluido') onCompleted?.(saved, { reconciled: isEdit })
-      if (onRefreshSubscriptions) {
-        void Promise.resolve().then(() => onRefreshSubscriptions()).catch((refreshError) => {
-          console.warn('Falha ao atualizar os pacotes apos salvar o agendamento:', refreshError)
-        })
-      }
     } catch (error) {
       setErr(error.message)
     } finally {
@@ -746,8 +776,10 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
             <div ref={clientPickerRef} className="bg-card border border-[var(--border)] rounded-2xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="inp-label mb-0 flex items-center gap-2"><Plus size={14}/> Selecionar cliente e pet</label>
+                {clientPickerOpen && onRefreshDirectory && <button type="button" className="btn btn-ghost btn-sm" disabled={directoryLoading} onClick={onRefreshDirectory}>Atualizar lista de clientes</button>}
                 {onManagePets && <button type="button" onClick={onManagePets} className="btn btn-ghost btn-sm"><PawPrint size={13}/> Gerenciar clientes e pets</button>}
               </div>
+              {clientPickerOpen && directoryError && <p role="status" className="text-xs text-amber-400">Não foi possível atualizar o cadastro. Tente novamente ou pesquise pelo nome.</p>}
               {!clientPickerOpen && selectedPet ? (
                 <button
                   type="button"
@@ -835,14 +867,14 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
                             </button>
                           )
                         })}
-                        {filteredTutorGroups.length === 0 && (
+                        {filteredTutorGroups.length === 0 && !directoryLoading && !directoryError && !searchingClients && (
                           <p className="px-3 py-3 text-xs text-muted">Nenhum cliente encontrado com essa busca.</p>
                         )}
                       </>
                     )}
                   </div>
                   <p className="text-[11px] text-muted">
-                    {searchingClients
+                    {directoryLoading ? 'Carregando cadastro de clientes...' : searchingClients
                       ? 'Buscando mais clientes...'
                       : deferredPetSearch
                         ? 'Mostrando ate 8 resultados.'
@@ -905,7 +937,9 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
                   )}
                 </section>
               )}
-              {serviceGroup === 'banho_tosa' && selectedPet && activeSubscriptions.length === 0 && (
+              {packagePending && <p role="status" className="text-xs text-muted">Consultando pacotes deste pet…</p>}
+              {packageFailed && <div role="alert" className="mb-3 text-xs text-amber-300">Não foi possível conferir os pacotes deste pet. <button type="button" className="underline" onClick={() => setPackageRevision(n => n + 1)}>Tentar de novo</button></div>}
+              {serviceGroup === 'banho_tosa' && selectedPet && !packagePending && !packageFailed && activeSubscriptions.length === 0 && (
                 <div className="mb-3 rounded-xl border border-[var(--border2)] bg-white/[0.03] px-4 py-3 text-xs text-muted">
                   <strong className="text-text">{selectedPet.pet_name || 'Este pet'}</strong> não possui pacote ativo. Os serviços selecionados serão cobrados como atendimento avulso.
                 </div>
@@ -1159,7 +1193,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
                 </button>
               )}
               <button onClick={onClose} className="btn btn-secondary flex-1 justify-center">Descartar</button>
-              <button onClick={handleSubmit} disabled={saving || serviceOptions.length === 0} className="btn btn-primary flex-1 justify-center shadow-lg">
+              <button onClick={handleSubmit} disabled={saving || packagePending || packageFailed || serviceOptions.length === 0} className="btn btn-primary flex-1 justify-center shadow-lg">
                 {saving ? 'Confirmando...' : isEdit ? 'Salvar alteracoes' : 'Confirmar reserva'}
               </button>
             </div>
@@ -1622,7 +1656,7 @@ export function AgendaTimelineView({
 export default function AgendaPage({ setPage, onOpenPayment, selectedDate: controlledDate, onSelectDate, agendaPeriod: controlledAgendaPeriod, onAgendaPeriodChange, onRefresh }) {
   const { appointments, loading, load, create, update, updateStatus, remove, serviceLabel: legacyServiceLabel, statusBadge } =
     useAppointments()
-  const { clients: pets, load: loadPets, search: searchPets } = useClients({ syncPetshopDirectory: true })
+  const { clients: pets, ensureDirectory, loading: directoryLoading, error: directoryError, search: searchPets } = useClients({ syncPetshopDirectory: true })
   const { loadPetshopServices } = usePetshopAdvanced()
   const { loadSubscriptions } = useCatalogPlans()
   const { activeTenantId, storeSettings } = useAuthCtx()
@@ -1637,7 +1671,7 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
   const [repeatNotice, setRepeatNotice] = useState(null)
   const repeatAttempt = useRef(0)
   useEffect(() => {
-    setModal((current) => current?.repeatFrom ? null : current)
+    setModal(null) // never retain a previous tenant’s form or package balance
     setRepeatNotice(null)
     return () => { repeatAttempt.current += 1 }
   }, [activeTenantId])
@@ -1652,7 +1686,6 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
   const [search, setSearch]         = useState('')
   const [activeAgendaTab, setActiveAgendaTab] = useState('banho_tosa')
   const [agendaServices, setAgendaServices] = useState(SERVICES)
-  const [subscriptions, setSubscriptions] = useState([])
   const staff = useMemo(() => normalizeOperationalStaff(storeSettings?.petshop_operational_staff), [storeSettings?.petshop_operational_staff])
   const deliveryStaff = useMemo(() => normalizeDeliveryStaff(storeSettings?.petshop_delivery_staff || storeSettings?.message_templates?.[PETSHOP_DELIVERY_STAFF_TEMPLATE_KEY]), [storeSettings?.petshop_delivery_staff, storeSettings?.message_templates])
 
@@ -1680,10 +1713,15 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
   const agendaEnd = agendaPeriod === 'day' ? selectedDate : weekEnd
 
   useEffect(() => {
-    loadPets()
     loadPetshopServices().then((items) => setAgendaServices(asAgendaServices(items))).catch((err) => console.warn('Falha ao carregar servicos:', err))
-    loadSubscriptions().then((items) => setSubscriptions(items || [])).catch((err) => console.warn('Falha ao carregar assinaturas:', err))
-  }, [loadPets, loadPetshopServices, loadSubscriptions])
+  }, [loadPetshopServices])
+
+  // Calendar rows already include their pet/tutor. Only a booking form needs
+  // the complete directory (grouped pets, notes, weight, and local searches).
+  const formOpen = Boolean(modal)
+  useEffect(() => {
+    if (formOpen) void ensureDirectory?.()
+  }, [formOpen, ensureDirectory])
 
   // Selecting another day inside the displayed week changes the highlight,
   // not the requested range. Keep the network effect keyed by that range.
@@ -2099,11 +2137,14 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
           appt={modal}
           pets={pets}
           services={agendaServices}
-          subscriptions={subscriptions}
+          loadPetPackages={activeTenantId ? loadSubscriptions : undefined}
           staff={staff}
           deliveryStaff={deliveryStaff}
           transportOptions={transportOptions}
           onSearchClients={searchPets}
+          onRefreshDirectory={ensureDirectory ? () => ensureDirectory(true) : undefined}
+          directoryLoading={directoryLoading}
+          directoryError={directoryError}
           appointments={appointments}
           slotCapacity={MANUAL_SLOT_CAPACITY}
           onClose={() => { repeatAttempt.current += 1; setModal(null) }}
@@ -2112,7 +2153,6 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
           onRepeat={activeTenantId ? openRepeat : undefined}
           repeatNotice={repeatNotice}
           onCompleted={handleCompletedAction}
-          onRefreshSubscriptions={() => loadSubscriptions().then((items) => setSubscriptions(items || []))}
           onManagePets={() => { setModal(null); setPage?.('pets') }}
           onReceipt={setReceipt}
         />

@@ -212,7 +212,7 @@ export function useAnalytics() {
     (await getCustomerInsights()).activeCount
   ), [getCustomerInsights])
 
-  const getChatResolutionMetrics = useCallback(async () => {
+  const getChatResolutionMetrics = useCallback(async ({ throwOnError = false } = {}) => {
     const empty = summarizeChatResolution([], [])
     if (!activeModuleId) return empty
 
@@ -242,6 +242,7 @@ export function useAnalytics() {
       if (messagesResponse.error) throw messagesResponse.error
       return summarizeChatResolution(sessions, messagesResponse.data || [])
     } catch (loadError) {
+      if (throwOnError) throw loadError
       console.error(loadError)
       return empty
     }

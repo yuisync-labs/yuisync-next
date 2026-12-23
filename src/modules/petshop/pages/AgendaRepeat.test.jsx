@@ -89,3 +89,17 @@ it('descartar a sugestão não grava nada e preserva o atendimento original para
   expect(screen.getByLabelText('Status do agendamento')).toHaveValue('concluido')
   expect(screen.getByLabelText('Observacoes do agendamento')).toHaveValue('Recibo antigo')
 })
+
+it('abrir a Agenda e imprimir a ficha existente não consultam pacotes, nem um por card nem a lista inteira', async () => {
+  const print=vi.fn()
+  const popup={closed:false,close:vi.fn(),focus:vi.fn(),print,addEventListener:vi.fn(),document:{readyState:'complete',write:vi.fn(),close:vi.fn(),images:[]}}
+  const open=vi.spyOn(window,'open').mockReturnValue(popup)
+  try {
+    render(<AgendaPage/>)
+    fireEvent.click(await screen.findByRole('button',{name:'Imprimir ficha do historico'}))
+    fireEvent.click(await screen.findByRole('button',{name:'Imprimir ficha',exact:true}))
+    await waitFor(()=>expect(print).toHaveBeenCalledOnce())
+    expect(popup.document.write).toHaveBeenCalledWith(expect.stringContaining('Totó'))
+    expect(mocks.subscriptions).not.toHaveBeenCalled()
+  } finally {open.mockRestore()}
+})

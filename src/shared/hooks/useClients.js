@@ -205,6 +205,7 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
   const scope = JSON.stringify([activeTenantId, activeModuleId])
   const activeScope = useRef(scope)
   const pendingLoad = useRef(null)
+  const fullDirectory = useRef(null)
   const clients = directory?.scope === scope ? directory.clients : EMPTY_CLIENTS
 
   useEffect(() => {
@@ -212,6 +213,7 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
     return () => {
       activeScope.current = null
       pendingLoad.current = null
+      fullDirectory.current = null
     }
   }, [scope])
 
@@ -236,7 +238,7 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
     return () => { petshopClientListeners.delete(syncClients) }
   }, [activeModuleId, activeTenantId, setClients, syncPetshopDirectory])
 
-  const load = useCallback(async (search = '') => {
+  const load = useCallback(async (search = '', confirmDirectory = false) => {
     if (!activeModuleId || activeScope.current !== scope) return
     const loadRequest = { changes: [] }
     pendingLoad.current = loadRequest
@@ -251,6 +253,7 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
         })
         if (pendingLoad.current === loadRequest) {
           setClients(loadRequest.changes.reduce(applyPetshopClientChange, rows))
+          if (confirmDirectory) return true
         }
         return
       }
@@ -284,6 +287,23 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
       }
     }
   }, [activeModuleId, activeTenantId, scope, setClients])
+
+  // Opt-in, Agenda only. Keep the full, locally searchable result within
+  // this mounted instance. Never share names or pending reads between shops.
+  const ensureDirectory = useCallback(async (force = false) => {
+    if (!activeTenantId || activeModuleId !== 'petshop' || activeScope.current !== scope) return
+    const previous = fullDirectory.current
+    if (previous?.scope === scope) {
+      if (previous.pending) return previous.pending
+      if (!force && Date.now() - previous.loadedAt < 30 * 60_000) return
+    }
+    const entry = { scope, loadedAt: -Infinity, pending: null }
+    fullDirectory.current = entry
+    entry.pending = load('', true).then(ok => {
+      if (ok) entry.loadedAt = Date.now()
+    }).finally(() => { entry.pending = null })
+    return entry.pending
+  }, [activeModuleId, activeTenantId, scope, load])
 
   const search = useCallback(async (searchTerm = '', options = {}) => {
     if (!activeModuleId || !activeTenantId) return []
@@ -433,5 +453,5 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
     return months < 12 ? `${months}m` : `${Math.floor(months/12)}a`
   }
 
-  return { clients, loading, error, load, search, getById, create, update, remove, removeTutor, speciesIcon, age }
+  return { clients, loading, error, load, ensureDirectory, search, getById, create, update, remove, removeTutor, speciesIcon, age }
 }

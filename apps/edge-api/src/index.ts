@@ -12,6 +12,7 @@ import { handleAppointmentBillingIntentCompat } from './appointmentBillingIntent
 import { handleAppointmentFinancialReopenApi } from './appointmentFinancialReopenApi'
 import { handleAppointmentResponsibleAssignmentApi } from './appointmentResponsibleAssignmentApi'
 import { handlePetshopAppointmentsApiRequest } from './petshopAppointmentsApi'
+import { petshopDailySales } from './petshopDailySales'
 import { handlePetshopCashApiRequest } from './petshopCashApi'
 import { handlePetshopClientsApiRequest } from './petshopClientsApi'
 import { handleCheckoutApiRequest } from './checkoutApi'
@@ -26,6 +27,7 @@ import { handleAuthMigrationRequest } from './migration/authMigrationHttp'
 import { handleClientsPetsMigrationRequest } from './migration/clientsPetsMigrationHttp'
 import { handleOperationalMigrationRequest } from './migration/operationalMigrationHttp'
 import { handlePetshopPlansApiRequest } from './petshopPlansApi'
+import { handlePetshopCatalogRead } from './petshopCatalogRead'
 import { handlePetshopServicesApiRequest } from './petshopServicesApi'
 import { handlePlatformBillingApiRequest } from './platformBillingApi'
 import { handleAsyncQueue } from './queueHandler'
@@ -50,6 +52,9 @@ async function dispatch(request: Request, env: EdgeEnv, context: ExecutionContex
     // sessions, membership decisions or appointment responses between requests.
     let sessionRead: ReturnType<typeof getBetterAuthSession> | undefined
     const sessionForThisRequest = () => (sessionRead ??= getBetterAuthSession(request, bindings))
+    if (new URL(request.url).pathname === '/api/petshop/sales/daily-summary') {
+      return petshopDailySales(request, bindings, sessionForThisRequest)
+    }
     const denied = await authorizePetshopRequest(request, bindings, sessionForThisRequest)
     if (denied) return denied
     const mutationProbe: Request | null = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)
@@ -132,10 +137,13 @@ async function dispatch(request: Request, env: EdgeEnv, context: ExecutionContex
     const petshopCashResponse = await handlePetshopCashApiRequest(request, bindings)
     if (petshopCashResponse) return respond(petshopCashResponse)
 
-    const petshopPlansResponse = await handlePetshopPlansApiRequest(request, bindings)
+    const petshopPlansResponse = await handlePetshopPlansApiRequest(request, bindings, sessionForThisRequest)
     if (petshopPlansResponse) return respond(petshopPlansResponse)
 
-    const petshopServicesResponse = await handlePetshopServicesApiRequest(request, bindings)
+    const catalogRead = await handlePetshopCatalogRead(request, bindings, sessionForThisRequest)
+    if (catalogRead) return respond(catalogRead)
+
+    const petshopServicesResponse = await handlePetshopServicesApiRequest(request, bindings, sessionForThisRequest)
     if (petshopServicesResponse) return respond(petshopServicesResponse)
 
     const financialReopenResponse = await handleAppointmentFinancialReopenApi(request, bindings)

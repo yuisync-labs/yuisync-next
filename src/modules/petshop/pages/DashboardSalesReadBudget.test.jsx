@@ -5,14 +5,14 @@ import DashboardPage from './DashboardPage'
 import { useSales } from '../../../shared/hooks/useSales'
 
 const m = vi.hoisted(() => ({
-  from: vi.fn(), checkout: vi.fn(), load: vi.fn(), loadSessions: vi.fn(),
+  summary: vi.fn(), from: vi.fn(), checkout: vi.fn(), load: vi.fn(), loadSessions: vi.fn(),
   stock: vi.fn(), chatQuality: vi.fn(),
 }))
 vi.mock('../../../lib/supabase', () => ({
   supabase: { from: m.from }, todayISO: () => '2026-12-23', getTimezoneOffset: () => '-03:00',
   fmtCurrency: n => `R$ ${n}`, fmtTime: String,
 }))
-vi.mock('../../../lib/api', () => ({ checkoutPetshop: m.checkout, issueFiscalForSale: vi.fn() }))
+vi.mock('../../../lib/api', () => ({ getPetshopDailySalesSummary: m.summary, checkoutPetshop: m.checkout, issueFiscalForSale: vi.fn() }))
 vi.mock('../../../context/AuthContext', () => ({ useAuthCtx: () => ({ activeTenantId: 'shop', profile: { role: 'admin' } }) }))
 vi.mock('../../../context/ModuleContext', () => ({ useModuleCtx: () => ({ activeModuleId: 'petshop' }) }))
 vi.mock('../../../context/PerformanceContext', () => ({ usePerformanceCtx: () => ({ isFluidMode: false }) }))
@@ -28,6 +28,7 @@ vi.mock('recharts', () => ({ ResponsiveContainer: () => null, Pie: () => null, P
 const requests = []
 beforeEach(() => {
   requests.length = 0
+  m.summary.mockReset().mockResolvedValue({count:1, revenue:47, upsells:0, salesMix:[]})
   m.stock.mockResolvedValue([])
   m.chatQuality.mockResolvedValue({ blockedReasons: {}, avgCsat: null })
   m.from.mockImplementation(table => {
@@ -58,9 +59,12 @@ it('dashboard keeps today’s revenue accurate without fetching this month on mo
   vi.useFakeTimers()
   await act(async () => { render(<DashboardPage setPage={() => {}} />) })
   expect(screen.getAllByText('R$ 47').length).toBeGreaterThan(0)
-  expectOnlyTodaysSales(1)
+  expect(m.summary).toHaveBeenCalledTimes(1)
+  expect(m.summary).toHaveBeenCalledWith({ tenantId:'shop', moduleId:'petshop',date:'2026-12-23',offset:'-03:00' })
+  expectOnlyTodaysSales(0)
   await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
-  expectOnlyTodaysSales(2)
+  expect(m.summary).toHaveBeenCalledTimes(1)
+  expectOnlyTodaysSales(0)
 })
 
 it('successful checkout refreshes today’s sale list without reading a month of sales', async () => {
@@ -74,4 +78,11 @@ it('successful checkout refreshes today’s sale list without reading a month of
   expect(m.checkout).toHaveBeenCalledOnce()
   expect(result.current.sales).toHaveLength(1)
   expectOnlyTodaysSales(1)
+})
+
+it('surfaces a failed dashboard aggregate without falling back to a full sales listing', async () => {
+  const { result } = renderHook(useSales)
+  m.summary.mockRejectedValue(new Error('indisponível'))
+  await expect(result.current.getDailyStats('2026-12-23', {throwOnError: true})).rejects.toThrow('indisponível')
+  expectOnlyTodaysSales(0)
 })

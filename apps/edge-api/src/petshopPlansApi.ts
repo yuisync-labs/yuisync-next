@@ -11,7 +11,7 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/
 const MODULE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const SUBSCRIPTION_STATUSES = new Set(['pending_payment', 'active', 'paused', 'cancelled'])
 
-export const PETSHOP_SUBSCRIPTION_LIST_SQL = `
+const SUBSCRIPTION_PROJECTION = `
   SELECT
     subscription.*,
     plan.name AS plan_name,plan.price_cents AS plan_price_cents,
@@ -20,16 +20,28 @@ export const PETSHOP_SUBSCRIPTION_LIST_SQL = `
     client.address AS client_address,client.neighborhood AS client_neighborhood,client.city AS client_city,
     pet.name AS pet_name,pet.species AS pet_species,pet.breed AS pet_breed,
     NULL AS client_details_json
-  FROM client_subscriptions subscription
+`
+const SUBSCRIPTION_JOINS = `
   JOIN subscription_plans plan
     ON plan.tenant_id=subscription.tenant_id AND plan.module_id=subscription.module_id AND plan.id=subscription.plan_id
   JOIN clients client
     ON client.tenant_id=subscription.tenant_id AND client.module_id=subscription.module_id AND client.id=subscription.client_id
   LEFT JOIN pets pet
     ON pet.tenant_id=subscription.tenant_id AND pet.module_id=subscription.module_id AND pet.id=subscription.pet_id
-  WHERE subscription.tenant_id=?1 AND subscription.module_id=?2
-  ORDER BY subscription.started_at_ms DESC,subscription.id DESC
 `
+const SUBSCRIPTION_ORDER = 'ORDER BY subscription.started_at_ms DESC,subscription.id DESC'
+export const PETSHOP_SUBSCRIPTION_LIST_SQL = `${SUBSCRIPTION_PROJECTION} FROM client_subscriptions subscription ${SUBSCRIPTION_JOINS}
+  WHERE subscription.tenant_id=?1 AND subscription.module_id=?2 ${SUBSCRIPTION_ORDER}`
+// Separate index-seeking branches. A legacy plan without a pet is eligible only
+// when its recorded client identity exactly equals the selected pet (not siblings).
+export const AGENDA_PET_SUBSCRIPTIONS_SQL = `${SUBSCRIPTION_PROJECTION}
+  FROM (
+    SELECT * FROM client_subscriptions INDEXED BY client_subscriptions_scope_pet_idx
+    WHERE tenant_id=?1 AND module_id=?2 AND pet_id=?3 AND status='active'
+    UNION ALL
+    SELECT * FROM client_subscriptions INDEXED BY client_subscriptions_scope_client_idx
+    WHERE tenant_id=?1 AND module_id=?2 AND client_id=?3 AND status='active' AND (pet_id IS NULL OR pet_id='')
+  ) subscription ${SUBSCRIPTION_JOINS} ${SUBSCRIPTION_ORDER}`
 
 function json(body: unknown, status = 200, headers?: HeadersInit): Response {
   return Response.json(body, {
@@ -95,14 +107,14 @@ function hasModuleAccess(role: string, rawPermissions: string, moduleId: string)
   }
 }
 
-async function resolveScope(request: Request, bindings: Bindings): Promise<{ scope?: Scope; error?: Response }> {
+async function resolveScope(request: Request, bindings: Bindings, getSession = getBetterAuthSession): Promise<{ scope?: Scope; error?: Response }> {
   if (!bindings.DB) return { error: json({ code: 'DATABASE_NOT_CONFIGURED' }, 503) }
   const tenantId = text(request.headers.get('x-tenant-id'))
   const moduleId = text(request.headers.get('x-module-id'))?.toLowerCase() || null
   if (!tenantId || !moduleId || !ID.test(tenantId) || !MODULE.test(moduleId)) {
     return { error: json({ code: 'INVALID_SCOPE' }, 400) }
   }
-  const session = await getBetterAuthSession(request, bindings)
+  const session = await getSession(request, bindings)
   const userId = text(session?.user?.id)
   if (!userId) return { error: json({ code: 'UNAUTHENTICATED' }, 401) }
   const principal = await bindings.DB!
@@ -245,8 +257,8 @@ async function allocationUsage(bindings: Bindings, scope: Scope, subscriptionIds
   return result
 }
 
-async function listPlans(request: Request, bindings: Bindings): Promise<Response> {
-  const resolved = await resolveScope(request, bindings)
+async function listPlans(request: Request, bindings: Bindings, getSession: typeof getBetterAuthSession): Promise<Response> {
+  const resolved = await resolveScope(request, bindings, getSession)
   if (resolved.error) return resolved.error
   const { tenantId, moduleId } = resolved.scope!
   const rows = await bindings.DB!.prepare(`
@@ -257,14 +269,18 @@ async function listPlans(request: Request, bindings: Bindings): Promise<Response
   return json({ plans: rows.results.map(planPayload) })
 }
 
-async function listSubscriptions(request: Request, bindings: Bindings): Promise<Response> {
-  const resolved = await resolveScope(request, bindings)
+async function listSubscriptions(request: Request, bindings: Bindings, getSession: typeof getBetterAuthSession): Promise<Response> {
+  const resolved = await resolveScope(request, bindings, getSession)
   if (resolved.error) return resolved.error
   const scope = resolved.scope!
-  const rows = await bindings.DB!.prepare(PETSHOP_SUBSCRIPTION_LIST_SQL)
-    .bind(scope.tenantId, scope.moduleId).all<any>()
-  // Other consumers (especially Agenda) keep their lighter covering-index projection.
-  const includeDates = new URL(request.url).searchParams.get('cycle_dates') === '1'
+  const params = new URL(request.url).searchParams
+  const petId = params.get('agenda_pet_id')
+  if (petId !== null && !ID.test(petId)) return json({ code: 'INVALID_PET_ID' }, 400)
+  const statement = petId === null
+    ? bindings.DB!.prepare(PETSHOP_SUBSCRIPTION_LIST_SQL).bind(scope.tenantId, scope.moduleId)
+    : bindings.DB!.prepare(AGENDA_PET_SUBSCRIPTIONS_SQL).bind(scope.tenantId, scope.moduleId, petId)
+  const rows = await statement.all<any>()
+  const includeDates = params.get('cycle_dates') === '1'
   const usageBySubscription = await allocationUsage(bindings, scope, rows.results.map((row) => String(row.id)), includeDates)
   return json({
     subscriptions: rows.results.map((row) => {
@@ -595,10 +611,10 @@ async function listSubscriptionAppointments(request: Request, bindings: Bindings
   })
 }
 
-export async function handlePetshopPlansApiRequest(request: Request, bindings: Bindings): Promise<Response | null> {
+export async function handlePetshopPlansApiRequest(request: Request, bindings: Bindings, getSessionForRead = getBetterAuthSession): Promise<Response | null> {
   const { pathname } = new URL(request.url)
   if (pathname === '/api/petshop/plans') {
-    if (request.method === 'GET') return listPlans(request, bindings)
+    if (request.method === 'GET') return listPlans(request, bindings, getSessionForRead)
     if (request.method === 'POST') return savePlan(request, bindings, null)
     return json({ code: 'METHOD_NOT_ALLOWED' }, 405, { allow: 'GET, POST' })
   }
@@ -611,7 +627,7 @@ export async function handlePetshopPlansApiRequest(request: Request, bindings: B
   }
 
   if (pathname === '/api/petshop/subscriptions') {
-    if (request.method === 'GET') return listSubscriptions(request, bindings)
+    if (request.method === 'GET') return listSubscriptions(request, bindings, getSessionForRead)
     if (request.method === 'POST') return saveSubscription(request, bindings, null)
     return json({ code: 'METHOD_NOT_ALLOWED' }, 405, { allow: 'GET, POST' })
   }

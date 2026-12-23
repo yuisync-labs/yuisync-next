@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react'
 import { supabase, todayISO, fmtCurrency, getTimezoneOffset } from '../../lib/supabase'
-import { checkoutPetshop, issueFiscalForSale as issueFiscalForSaleApi } from '../../lib/api'
+import { isVisualPreviewSession } from '../../lib/visualPreview'
+import { getPetshopDailySalesSummary, checkoutPetshop, issueFiscalForSale as issueFiscalForSaleApi } from '../../lib/api'
 import { useModuleCtx } from '../../context/ModuleContext'
 import { useAuthCtx } from '../../context/AuthContext'
 import { applyTenantFilter, buildTenantPayload, runWithTenantFallback } from '../../lib/tenant'
@@ -541,9 +542,21 @@ export function useSales() {
     return result
   }, [activeModuleId, activeTenantId])
 
-  const getDailyStats = useCallback(async (date = todayISO()) => {
+  const getDailyStats = useCallback(async (date = todayISO(), { throwOnError = false } = {}) => {
     if (!activeModuleId) return { revenue: 0, count: 0, upsells: 0, salesMix: [] }
     const tz = getTimezoneOffset()
+
+    if (activeModuleId === 'petshop' && !isVisualPreviewSession()) {
+      // No fallback to the compatibility view on failure: it expands full
+      // sales, payments, products and inventory just to compute four numbers.
+      try {
+        if (!activeTenantId) throw new Error('Estabelecimento não selecionado.')
+        return await getPetshopDailySalesSummary({ tenantId: activeTenantId, moduleId: activeModuleId, date, offset: tz })
+      } catch (error) {
+        if (throwOnError) throw error
+        return { revenue: 0, count: 0, upsells: 0, salesMix: [] }
+      }
+    }
 
     const response = await runWithTenantFallback(activeTenantId, async (includeTenant) => {
       let query = supabase
@@ -558,6 +571,7 @@ export function useSales() {
       return query
     })
 
+    if (response.error && throwOnError) throw response.error
     const data = response.data || []
     const total = data.reduce((acc, row) => acc + (parseFloat(row.total_price) || 0), 0)
     const upsells = data.flatMap((row) => row.sale_items || []).filter((item) => item?.upsell).length

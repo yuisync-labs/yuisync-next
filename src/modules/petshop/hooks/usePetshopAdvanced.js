@@ -1,4 +1,7 @@
 import { useCallback } from 'react'
+import { isCatalogServiceProduct } from '../../../../shared/catalogServiceProduct.js'
+import { isVisualPreviewSession } from '../../../lib/visualPreview'
+import { readCatalogProducts } from '../lib/catalogReadApi'
 import { supabase } from '../../../lib/supabase'
 import { updatePetshopServiceRules } from '../../../lib/api'
 import { useModuleCtx } from '../../../context/ModuleContext'
@@ -42,26 +45,6 @@ const optionalWeight = (value) => {
 const normalizeSpeciesTarget = (value, fallback = {}) => (
   serviceSpeciesTarget({ ...fallback, species_target: value })
 )
-
-const isCatalogServiceProduct = (product = {}) => {
-  const metadata = product.bot_metadata && typeof product.bot_metadata === 'object' ? product.bot_metadata : {}
-  const category = normalizeCatalogText(product.category)
-  const name = normalizeCatalogText(product.name)
-  const text = normalizeCatalogText([
-    product.name,
-    product.category,
-    product.description,
-    metadata.product_type,
-  ].filter(Boolean).join(' '))
-
-  if (/racao|petisco|medicamento|acessorio|areia|brinquedo/.test(category)) return false
-  if (/banheira|banho (?:a )?seco|brinquedo|casinha|roupa|shampoo|varinha/.test(name)) return false
-  if (/pacote.*banho|banho.*pacote/.test(name)) return false
-
-  return metadata.product_type === 'servico'
-    || category === 'servico'
-    || /banho|tosa|tosagem|tosar|trim|stripping|acabamento|desembolo|escovac|hidrat|higieniz|consulta|vacina|exame|cirurg|ultrassom|castr|curativo|microchip/.test(text)
-}
 
 const inferCatalogServiceGroup = (service = {}) => {
   const metadata = service.bot_metadata && typeof service.bot_metadata === 'object' ? service.bot_metadata : {}
@@ -115,7 +98,8 @@ const buildCanonicalUsageSummary = (subscription = {}) => (
 export function usePetshopAdvanced() {
   const core = usePetshopAdvancedCore()
   const { activeModuleId } = useModuleCtx()
-  const { activeTenantId } = useAuthCtx()
+  const { activeTenantId, session } = useAuthCtx()
+  const principalId = session?.user?.id
   const moduleId = activeModuleId || 'petshop'
   const {
     loadPlans: loadCanonicalPlans,
@@ -153,7 +137,9 @@ export function usePetshopAdvanced() {
 
   const loadPetshopServices = useCallback(async () => {
     const [productsRes, servicesRes] = await Promise.all([
-      runScoped(async (includeTenant) => fetchAllServiceCatalogPages(() => {
+      moduleId === 'petshop' && !isVisualPreviewSession()
+        ? readCatalogProducts('service-products', { tenantId: activeTenantId, moduleId, principalId }).then(data => ({ data }))
+        : runScoped(async (includeTenant) => fetchAllServiceCatalogPages(() => {
         let query = supabase
           .from('products')
           .select('id,name,category,description,price,active,bot_metadata,species_target')
@@ -277,7 +263,7 @@ export function usePetshopAdvanced() {
       })
 
     return normalizeServices([...independentServices, ...productServices])
-  }, [activeTenantId, moduleId, runScoped])
+  }, [activeTenantId, moduleId, principalId, runScoped])
 
   const savePetshopService = useCallback(async (payload) => {
     if (!activeTenantId) throw new Error('Selecione uma empresa ativa antes de salvar o serviço.')

@@ -183,6 +183,27 @@ describe('appointment command policy in workerd', () => {
         })
       }
 
+      // Same scoped projection/filters on a direct detail read as on the collection.
+      const resource = 'https://edge.test/api/petshop/appointments/' + encodeURIComponent(firstBody.data.appointment_id)
+      const detailRead = (params: Record<string, string>, tenant = tenantId) =>
+        handlePetshopAppointmentsApiRequest(new Request(resource + '?' + new URLSearchParams(params), {
+          headers: { cookie, 'x-tenant-id': tenant, 'x-module-id': 'petshop' },
+        }), bindings())
+      const matches = { start: appointmentTime, end: appointmentTime, pet_id: petId, client_id: clientId,
+        employee_id: 'esteticista-1', service_type: serviceCode, status: 'agendado' }
+      const matching = await detailRead(matches)
+      expect(matching?.status).toBe(200)
+      await expect(matching?.json()).resolves.toMatchObject({ appointment: {
+        id: firstBody.data.appointment_id, pet_id: petId, client_id: clientId, service_type: serviceCode,
+        pets: { pet_name: 'Mel' },
+      } })
+      for (const mismatch of [{ status: 'cancelled' }, { employee_id: 'missing-employee' },
+        { client_id: 'missing-client' }, { pet_id: 'missing-pet' }, { service_type: 'missing-service' },
+        { start: '2026-10-15T13:00:00.001Z' }, { end: '2026-10-15T12:59:59.999Z' }]) {
+        expect((await detailRead({ ...matches, ...mismatch } as Record<string, string>))?.status).toBe(404)
+      }
+      expect((await detailRead({}, 'other-' + tenantId))?.status).toBe(403)
+
       const replay = await book(cookie, tenantId, basePayload)
       const replayBody = await replay.json<{ data: { appointment_id: string; idempotent: boolean } }>()
       expect(replay.status).toBe(200)

@@ -274,9 +274,12 @@ async function readAppointments(request: Request, bindings: Bindings, appointmen
     dateParams.push(end)
   }
 
+  // A nullable OR hides the composite primary key from SQLite on point reads.
+  // Keep numbered bindings and all other filters shared with the collection.
+  const idFilter = appointmentId ? 'AND a.id=?3' : 'AND ?3 IS NULL'
   const statement = bindings.DB!.prepare(`${APPOINTMENT_READ_SQL}
     WHERE a.tenant_id=?1 AND a.module_id=?2
-      AND (?3 IS NULL OR a.id=?3)
+      ${idFilter}
       AND (?4 IS NULL OR a.status=?4)
       AND (?5 IS NULL OR a.employee_id=?5 OR a.groomer_id=?5 OR a.responsible_staff_key=?5)
       AND (?6 IS NULL OR EXISTS(SELECT 1 FROM appointment_services sx
