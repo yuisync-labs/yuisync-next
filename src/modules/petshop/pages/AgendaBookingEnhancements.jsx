@@ -14,7 +14,7 @@ import { useModuleCtx } from '../../../context/ModuleContext'
 import { fmtCurrency, supabase } from '../../../lib/supabase'
 import { applyTenantFilter, runWithTenantFallback } from '../../../lib/tenant'
 import { useCatalogPlans } from '../hooks/useCatalogPlans'
-import { usePetshopAdvanced } from '../hooks/usePetshopAdvanced'
+import { usePetshopAdvanced } from '../hooks/usePetshopOperations'
 import { buildCatalogUsageSummary } from '../lib/catalogPlanServices'
 import {
   appointmentServiceNames,

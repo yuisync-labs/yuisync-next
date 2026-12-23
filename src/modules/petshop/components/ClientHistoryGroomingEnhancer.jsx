@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CalendarClock, PawPrint, Scissors, ShoppingBag, Truck, X } from 'lucide-react'
 
@@ -305,7 +305,14 @@ function MachineModal({ selected, saving, error, onSelect, onConfirm, onClose })
 export function ClientHistoryGroomingEnhancer() {
   const { activeTenantId } = useAuthCtx()
   const { activeModuleId } = useModuleCtx()
-  const [clients, setClients] = useState([])
+  // A scope switch cannot reuse an in-flight directory or disclose the previous history.
+  return <ScopedHistoryGroomingEnhancer key={JSON.stringify([activeTenantId, activeModuleId])} activeTenantId={activeTenantId} activeModuleId={activeModuleId}/>
+}
+
+function ScopedHistoryGroomingEnhancer({ activeTenantId, activeModuleId }) {
+  const historyEpoch = useRef(0)
+  const pendingDirectory = useRef(null)
+  useEffect(() => () => { historyEpoch.current += 1; pendingDirectory.current = null }, [])
   const [historyGroup, setHistoryGroup] = useState(null)
   const [historyRows, setHistoryRows] = useState([])
   const [historyLoading, setHistoryLoading] = useState(false)
@@ -315,11 +322,10 @@ export function ClientHistoryGroomingEnhancer() {
   const [machineSaving, setMachineSaving] = useState(false)
   const [machineError, setMachineError] = useState('')
 
-  const groups = useMemo(() => groupClients(clients), [clients])
-
   const loadClients = useCallback(async () => {
     if (!activeTenantId || activeModuleId !== 'petshop') return []
-    const response = await tenantQuery(activeTenantId, async (includeTenant) => {
+    if (pendingDirectory.current) return pendingDirectory.current
+    const read = tenantQuery(activeTenantId, async (includeTenant) => {
       let query = supabase
         .from('clients')
         .select('id,name,document,phone,details')
@@ -328,33 +334,13 @@ export function ClientHistoryGroomingEnhancer() {
       query = applyTenantFilter(query, activeTenantId, includeTenant)
       return query
     })
-    if (response.error) throw response.error
-    const mappedClients = (response.data || []).map(mapClient)
-    setClients(mappedClients)
-    return mappedClients
-  }, [activeModuleId, activeTenantId])
-
-  useEffect(() => {
-    if (!activeTenantId || activeModuleId !== 'petshop') return undefined
-    let cancelled = false
-    loadClients().catch((error) => {
-      if (!cancelled) console.warn('Falha ao carregar clientes para histórico:', error?.message || error)
+    .then(response => {
+      if (response.error) throw response.error
+      return (response.data || []).map(mapClient)
     })
-    return () => { cancelled = true }
-  }, [activeModuleId, activeTenantId, loadClients])
-
-  const openHistory = useCallback(async (group) => {
-    setHistoryGroup(group)
-    setHistoryRows([])
-    setHistoryError('')
-    setHistoryLoading(true)
-    try {
-      setHistoryRows(await loadHistory(activeModuleId, activeTenantId, group))
-    } catch (error) {
-      setHistoryError(error?.message || 'Não foi possível carregar o histórico.')
-    } finally {
-      setHistoryLoading(false)
-    }
+    pendingDirectory.current = read
+    try { return await read }
+    finally { if (pendingDirectory.current === read) pendingDirectory.current = null }
   }, [activeModuleId, activeTenantId])
 
   useEffect(() => {
@@ -365,29 +351,25 @@ export function ClientHistoryGroomingEnhancer() {
       event.stopPropagation()
       const groupKey = button.dataset.yuisyncClientHistory
 
+      const request = ++historyEpoch.current
+      const fresh = () => historyEpoch.current === request
+      setHistoryGroup({ key: groupKey, owner_name: 'Cliente', clients: [] })
+      setHistoryRows([])
+      setHistoryError('')
+      setHistoryLoading(true)
       void (async () => {
-        let group = groups.get(groupKey)
-        if (!group) {
-          try {
-            group = groupClients(await loadClients()).get(groupKey)
-          } catch (error) {
-            setHistoryGroup({ key: groupKey, owner_name: 'Cliente', clients: [] })
-            setHistoryRows([])
-            setHistoryError(error?.message || 'Não foi possível carregar os clientes para abrir o histórico.')
-            setHistoryLoading(false)
-            return
-          }
+        try {
+          const group = groupClients(await loadClients()).get(groupKey)
+          if (!fresh()) return
+          if (!group) throw new Error('Não foi possível identificar este tutor. Atualize a página e tente novamente.')
+          setHistoryGroup(group)
+          const history = await loadHistory(activeModuleId, activeTenantId, group)
+          if (fresh()) setHistoryRows(history)
+        } catch (error) {
+          if (fresh()) setHistoryError(error?.message || 'Não foi possível carregar o histórico.')
+        } finally {
+          if (fresh()) setHistoryLoading(false)
         }
-
-        if (!group) {
-          setHistoryGroup({ key: groupKey, owner_name: 'Cliente', clients: [] })
-          setHistoryRows([])
-          setHistoryError('Não foi possível identificar este tutor. Atualize a página e tente novamente.')
-          setHistoryLoading(false)
-          return
-        }
-
-        void openHistory(group)
       })()
     }
 
@@ -414,7 +396,7 @@ export function ClientHistoryGroomingEnhancer() {
       document.removeEventListener('click', onHistoryClick, true)
       document.removeEventListener('click', onCompleteCapture, true)
     }
-  }, [groups, loadClients, openHistory])
+  }, [activeModuleId, activeTenantId, loadClients])
 
   const confirmMachine = useCallback(async () => {
     if (!machinePrompt?.appointmentId) return
@@ -449,7 +431,7 @@ export function ClientHistoryGroomingEnhancer() {
 
   return (
     <>
-      {historyGroup && <HistoryModal group={historyGroup} rows={historyRows} loading={historyLoading} error={historyError} onClose={() => setHistoryGroup(null)} />}
+      {historyGroup && <HistoryModal group={historyGroup} rows={historyRows} loading={historyLoading} error={historyError} onClose={() => { historyEpoch.current += 1; setHistoryGroup(null) }} />}
       {machinePrompt && <MachineModal selected={machineNo} saving={machineSaving} error={machineError} onSelect={setMachineNo} onConfirm={confirmMachine} onClose={() => !machineSaving && setMachinePrompt(null)} />}
     </>
   )

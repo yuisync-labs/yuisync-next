@@ -146,7 +146,7 @@ test('v24 schema stores operational policy, immutable snapshots and command iden
 
 test('service rules use a native API instead of writing operational rules from JSX', async () => {
   const page = await read('src/modules/petshop/pages/ServicosPage.jsx')
-  const hook = await read('src/modules/petshop/hooks/usePetshopAdvanced.js')
+  const hook = await read('src/modules/petshop/hooks/usePetshopOperations.js')
   const api = await read('apps/edge-api/src/petshopServicesApi.ts')
 
   assert.doesNotMatch(page, /supabase\.from\(/)

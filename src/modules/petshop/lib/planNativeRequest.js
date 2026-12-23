@@ -1,0 +1,35 @@
+import { isVisualPreviewSession } from '../../../lib/visualPreview'
+
+const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '')
+
+export async function nativeRequest(path, { tenantId, moduleId = 'petshop', ...options } = {}) {
+  if (isVisualPreviewSession()) {
+    if ((options.method || 'GET').toUpperCase() === 'GET') {
+      if (path.endsWith('/benefits')) return { benefits: [] }
+      return path.includes('/subscriptions') ? { subscriptions: [] } : { plans: [] }
+    }
+    const previewError = new Error('O modo visual local não salva alterações.')
+    previewError.code = 'VISUAL_PREVIEW_READ_ONLY'
+    throw previewError
+  }
+
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-tenant-id': tenantId,
+      'x-module-id': moduleId,
+      ...(options.headers || {}),
+    },
+  })
+  const payload = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const error = new Error(payload.message || payload.error?.message || payload.code || 'Falha na operação do pacote.')
+    error.code = payload.code || payload.error?.code || ''
+    error.status = response.status
+    error.details = payload
+    throw error
+  }
+  return payload
+}

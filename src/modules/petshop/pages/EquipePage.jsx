@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
@@ -17,7 +17,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react'
-import { usePetshopAdvanced } from '../hooks/usePetshopAdvanced'
+import { usePetshopAdvanced } from '../hooks/usePetshopOperations'
 import { fmtCurrency } from '../../../lib/supabase'
 import { openReceiptPreview } from '../../../lib/receiptPrint'
 import { useAuthCtx } from '../../../context/AuthContext'
@@ -65,6 +65,30 @@ const escapeHtml = (value = '') => String(value ?? '')
   .replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;')
   .replace(/'/g, '&#039;')
+
+// Keep only the last period of each report, in this mounted page. Switching
+// tabs reuses an in-flight/result promise; a new scope or explicit refresh never
+// adopts the previous result, even if the old request finishes last.
+function useTabReport(enabled, key, fetchReport, failureText) {
+  const last = useRef(null)
+  const fetchRef = useRef(fetchReport)
+  useEffect(() => { fetchRef.current = fetchReport }, [fetchReport])
+  const [result, setResult] = useState(null)
+  useEffect(() => {
+    if (!enabled) return
+    let current = true
+    if (last.current?.key !== key) {
+      const run = fetchRef.current
+      last.current = { key, promise: Promise.resolve().then(run) }
+    }
+    last.current.promise.then(
+      (data) => { if (current) setResult({ key, data }) },
+      (err) => { if (current) setResult({ key, error: err?.message || failureText }) },
+    )
+    return () => { current = false }
+  }, [enabled, key, failureText])
+  return result?.key === key ? result : { loading: enabled }
+}
 
 function CommissionHistoryModal({ row, items, range, onClose }) {
   const { storeSettings } = useAuthCtx()
@@ -154,15 +178,40 @@ export default function EquipePage() {
   const { storeSettings, activeTenantId } = auth
 
   const [activeTab, setActiveTab] = useState('fechamento')
-  const [pendingServices, setPendingServices] = useState([])
-  const [serviceHistory, setServiceHistory] = useState([])
   const [historyRow, setHistoryRow] = useState(null)
-  const [services, setServices] = useState([])
-  const [deliveryRows, setDeliveryRows] = useState([])
-  const [range, setRange] = useState(emptyRange)
-  const [loading, setLoading] = useState(true)
-  const [hasLoaded, setHasLoaded] = useState(false)
-  const [error, setError] = useState('')
+  const [draftRange, setRange] = useState(emptyRange)
+  const [range, setAppliedRange] = useState(draftRange)
+  const [revision, setRevision] = useState({ commission: 0, delivery: 0 })
+  const [actionError, setError] = useState('')
+  const isDelivery = activeTab === 'motoboy'
+  const scope = [activeTenantId, activeModuleId || 'petshop', range.startDate, range.endDate]
+  const commission = useTabReport(!isDelivery, JSON.stringify([...scope, revision.commission]), async () => {
+    const [snapshot, catalog] = await Promise.all([loadTeamSnapshot(range), loadPetshopServices()])
+    const pending = snapshot.pendingServices || []
+    const history = snapshot.serviceHistory || []
+    // The native all-clients list caps at 500 without a cursor or hasMore.
+    // The two arrays form a disjoint partition of the raw list. Exactly 500 is
+    // ambiguous: do not label a possibly partial report as the amount payable.
+    if (pending.length + history.length >= 500) {
+      throw new Error('A consulta atingiu o limite de 500 atendimentos. Não é possível confirmar o total; selecione um período menor e recalcule.')
+    }
+    const appointments = await enrichPackageCommissionAppointments({
+      appointments: [...pending, ...history],
+      moduleId: activeModuleId || 'petshop', tenantId: activeTenantId,
+      settings: storeSettings, catalogServices: catalog || [],
+    })
+    return { pending: appointments.slice(0, pending.length), history: appointments.slice(pending.length), catalog }
+  }, 'Nao foi possivel carregar as comissoes.')
+  const deliveries = useTabReport(isDelivery, JSON.stringify([...scope, revision.delivery]), () =>
+    loadDeliveryTeamSnapshot({
+      moduleId: activeModuleId || 'petshop', tenantId: activeTenantId,
+      startDate: range.startDate, endDate: range.endDate, settings: storeSettings,
+    }), 'Nao foi possivel carregar as entregas.')
+  const { pending: pendingServices = [], history: serviceHistory = [], catalog: services = [] } = commission.data || {}
+  const deliveryRows = deliveries.data || []
+  const report = isDelivery ? deliveries : commission
+  const loading = Boolean(report.loading)
+  const error = actionError || report.error
   const [assigningServiceId, setAssigningServiceId] = useState('')
   const [assigningDeliveryId, setAssigningDeliveryId] = useState('')
   const [editingStaffKey, setEditingStaffKey] = useState('')
@@ -229,39 +278,11 @@ export default function EquipePage() {
     [configuredStaff, commissionReadyHistory],
   )
 
-  async function reload(nextRange = range) {
-    setLoading(true)
+  function reload(nextRange = draftRange, kind = isDelivery ? 'delivery' : 'commission') {
     setError('')
-    try {
-      const [snapshot, serviceRows, deliveries] = await Promise.all([
-        loadTeamSnapshot(nextRange),
-        loadPetshopServices(),
-        loadDeliveryTeamSnapshot({
-          moduleId: activeModuleId || 'petshop',
-          tenantId: activeTenantId,
-          startDate: nextRange.startDate,
-          endDate: nextRange.endDate,
-          settings: storeSettings,
-        }),
-      ])
-      const pendingCount = (snapshot.pendingServices || []).length
-      const enrichedAppointments = await enrichPackageCommissionAppointments({
-        appointments: [...(snapshot.pendingServices || []), ...(snapshot.serviceHistory || [])],
-        moduleId: activeModuleId || 'petshop',
-        tenantId: activeTenantId,
-        settings: storeSettings,
-        catalogServices: serviceRows || [],
-      })
-      setPendingServices(enrichedAppointments.slice(0, pendingCount))
-      setServiceHistory(enrichedAppointments.slice(pendingCount))
-      setServices(serviceRows || [])
-      setDeliveryRows(deliveries || [])
-    } catch (err) {
-      setError(err.message || 'Nao foi possivel carregar a equipe.')
-    } finally {
-      setLoading(false)
-      setHasLoaded(true)
-    }
+    setHistoryRow(null)
+    setAppliedRange(nextRange)
+    setRevision((prev) => ({ ...prev, [kind]: prev[kind] + 1 }))
   }
 
   async function assignPendingResponsible(appointment, staffKey) {
@@ -276,7 +297,7 @@ export default function EquipePage() {
         name: person.name,
         service_items: appointment.service_items,
       })
-      await reload(range)
+      setRevision((prev) => ({ ...prev, commission: prev.commission + 1 }))
     } catch (err) {
       setError(err.message)
     } finally {
@@ -306,7 +327,7 @@ export default function EquipePage() {
           deliveryValue: row.delivery_value,
         })
       }
-      await reload(range)
+      setRevision((prev) => ({ ...prev, delivery: prev.delivery + 1 }))
     } catch (err) {
       setError(err.message)
     } finally {
@@ -314,9 +335,6 @@ export default function EquipePage() {
     }
   }
 
-  useEffect(() => {
-    reload()
-  }, [])
 
   const selectedHistoryItems = useMemo(() => historyRow?.staff_key
     ? commissionReadyHistory.filter((item) => (
@@ -332,7 +350,7 @@ export default function EquipePage() {
     serviceRevenue: acc.serviceRevenue + Number(row.service_revenue || 0),
     commission: acc.commission + Number(row.total_commission || 0),
   }), { serviceCount: 0, packageCount: 0, packageRevenue: 0, serviceRevenue: 0, commission: 0 }), [displayRows])
-  const initialLoading = loading && !hasLoaded
+  const initialLoading = !commission.data
 
   const deliverySummary = useMemo(() => {
     const map = new Map(configuredDeliveryStaff.map((person) => [person.key, {
@@ -551,9 +569,9 @@ export default function EquipePage() {
           <button onClick={() => reload()} className="btn btn-secondary">
             <RefreshCw size={15} className={loading ? 'animate-spin' : ''} /> Atualizar
           </button>
-          {activeTab === 'fechamento' && <button onClick={exportCsv} className="btn btn-secondary"><Download size={15}/> Exportar CSV</button>}
-          {activeTab === 'fechamento' && <button onClick={printCommissionSummary} className="btn btn-primary"><Printer size={15}/> Imprimir resumo geral</button>}
-          {activeTab === 'motoboy' && <button onClick={printDeliverySummary} className="btn btn-primary"><Printer size={15}/> Imprimir total</button>}
+          {activeTab === 'fechamento' && <button disabled={!report.data} onClick={exportCsv} className="btn btn-secondary"><Download size={15}/> Exportar CSV</button>}
+          {activeTab === 'fechamento' && <button disabled={!report.data} onClick={printCommissionSummary} className="btn btn-primary"><Printer size={15}/> Imprimir resumo geral</button>}
+          {activeTab === 'motoboy' && <button disabled={!report.data} onClick={printDeliverySummary} className="btn btn-primary"><Printer size={15}/> Imprimir total</button>}
         </div>
       </div>
 
@@ -564,7 +582,7 @@ export default function EquipePage() {
           return (
             <button
               key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => { setError(''); setActiveTab(tab.id) }}
               className={`px-3 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition-colors ${
                 active ? 'bg-emerald-500 text-gray-950' : 'text-muted hover:text-text hover:bg-white/5'
               }`}
@@ -579,9 +597,9 @@ export default function EquipePage() {
 
       {(activeTab === 'fechamento' || activeTab === 'motoboy') && (
         <div className="flex items-end gap-3 flex-wrap">
-          <div><label htmlFor="commission-start" className="inp-label">Inicio</label><input id="commission-start" className="inp" type="date" value={range.startDate} onChange={(event) => setRange((prev) => ({ ...prev, startDate: event.target.value }))}/></div>
-          <div><label htmlFor="commission-end" className="inp-label">Fim</label><input id="commission-end" className="inp" type="date" value={range.endDate} onChange={(event) => setRange((prev) => ({ ...prev, endDate: event.target.value }))}/></div>
-          <button onClick={() => reload(range)} className="btn btn-primary"><RefreshCw size={15}/> Recalcular</button>
+          <div><label htmlFor="commission-start" className="inp-label">Inicio</label><input id="commission-start" className="inp" type="date" value={draftRange.startDate} onChange={(event) => setRange((prev) => ({ ...prev, startDate: event.target.value }))}/></div>
+          <div><label htmlFor="commission-end" className="inp-label">Fim</label><input id="commission-end" className="inp" type="date" value={draftRange.endDate} onChange={(event) => setRange((prev) => ({ ...prev, endDate: event.target.value }))}/></div>
+          <button onClick={() => reload()} className="btn btn-primary"><RefreshCw size={15}/> Recalcular</button>
           <button onClick={resetRangeToMonth} className="btn btn-secondary">Periodo do mes</button>
           {activeTab === 'fechamento' && (
             <button onClick={() => void resetCommissionCycle()} disabled={resettingCommissions} className="btn btn-secondary">
@@ -591,7 +609,7 @@ export default function EquipePage() {
         </div>
       )}
 
-      {activeTab === 'fechamento' && (
+      {activeTab === 'fechamento' && !commission.error && (
         <div className="space-y-5">
           {commissionResetAt && (
             <p className="text-xs text-muted">Ultimo fechamento zerado em {dateTimeLabel(commissionResetAt)}. Agendamentos anteriores continuam preservados no historico operacional.</p>
@@ -693,7 +711,7 @@ export default function EquipePage() {
         </div>
       )}
 
-      {historyRow && <CommissionHistoryModal row={historyRow} items={selectedHistoryItems} range={range} onClose={() => setHistoryRow(null)}/>}
+      {historyRow && commission.data && <CommissionHistoryModal row={historyRow} items={selectedHistoryItems} range={range} onClose={() => setHistoryRow(null)}/>}
 
       {activeTab === 'esteticistas' && (
         <div className="space-y-4">
@@ -707,7 +725,7 @@ export default function EquipePage() {
               return (
                 <div key={person.key} className="rounded-2xl border border-[var(--border)] bg-card p-5">
                   <div className="flex items-start justify-between gap-3">
-                    <div>{renderEditableStaffName(person)}<p className="mt-1 text-xs text-muted">{row?.service_count || 0} servico(s) no periodo</p></div>
+                    <div>{renderEditableStaffName(person)}<p className="mt-1 text-xs text-muted">{commission.data ? (row?.service_count || 0) : '—'} servico(s) no periodo</p></div>
                     <span className={`badge ${person.active === false ? 'badge-gray' : 'badge-green'}`}>{person.active === false ? 'Inativa' : 'Ativa'}</span>
                   </div>
                   <label className="mt-4 flex cursor-pointer items-center gap-2 text-sm text-text">
@@ -719,10 +737,10 @@ export default function EquipePage() {
                     {savingStaffKey === person.key && <span className="text-xs text-muted">Salvando...</span>}
                   </label>
                   <div className="mt-5 grid grid-cols-4 gap-2 text-center">
-                    <div className="rounded-xl border border-[var(--border2)] p-3"><p className="text-[10px] text-muted uppercase">Banhos</p><p className="font-bold text-emerald-400">{row?.bath_count || 0}</p></div>
-                    <div className="rounded-xl border border-[var(--border2)] p-3"><p className="text-[10px] text-muted uppercase">Tosas</p><p className="font-bold text-blue-400">{row?.grooming_count || 0}</p></div>
-                    <div className="rounded-xl border border-[var(--border2)] p-3"><p className="text-[10px] text-muted uppercase">Pacotes</p><p className="font-bold text-amber-400">{row?.package_count || 0}</p></div>
-                    <div className="rounded-xl border border-[var(--border2)] p-3"><p className="text-[10px] text-muted uppercase">Outros</p><p className="font-bold text-text">{row?.other_service_count || 0}</p></div>
+                    <div className="rounded-xl border border-[var(--border2)] p-3"><p className="text-[10px] text-muted uppercase">Banhos</p><p className="font-bold text-emerald-400">{commission.data ? (row?.bath_count || 0) : '—'}</p></div>
+                    <div className="rounded-xl border border-[var(--border2)] p-3"><p className="text-[10px] text-muted uppercase">Tosas</p><p className="font-bold text-blue-400">{commission.data ? (row?.grooming_count || 0) : '—'}</p></div>
+                    <div className="rounded-xl border border-[var(--border2)] p-3"><p className="text-[10px] text-muted uppercase">Pacotes</p><p className="font-bold text-amber-400">{commission.data ? (row?.package_count || 0) : '—'}</p></div>
+                    <div className="rounded-xl border border-[var(--border2)] p-3"><p className="text-[10px] text-muted uppercase">Outros</p><p className="font-bold text-text">{commission.data ? (row?.other_service_count || 0) : '—'}</p></div>
                   </div>
                 </div>
               )
@@ -731,7 +749,8 @@ export default function EquipePage() {
         </div>
       )}
 
-      {activeTab === 'motoboy' && (
+      {isDelivery && deliveries.loading && <p role="status">Carregando entregas...</p>}
+      {isDelivery && deliveries.data && (
         <div className="space-y-5">
           <div className="rounded-2xl border border-sky-500/25 bg-sky-500/8 px-5 py-4">
             <div className="flex items-start gap-3">

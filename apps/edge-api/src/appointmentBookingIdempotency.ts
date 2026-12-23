@@ -509,6 +509,13 @@ async function handleUpdate(
   const appointmentId = text(args.p_appointment_id)
   if (!appointmentId) return Response.json({ code: 'APPOINTMENT_ID_REQUIRED' }, { status: 400 })
 
+  // The narrow conditional note command has no commercial work to resolve.
+  // Route it through the normal authorized write path; mutation validates the
+  // exact shape and checks pet/previous note atomically in SQL.
+  if ('expected_notes' in payload || 'expected_pet_id' in payload || 'expected_move_version' in payload) {
+    return delegateOperationalRpc(request, env, body)
+  }
+
   const existingResponse = await existingAppointment(request, env, appointmentId)
   if (!existingResponse.ok) return existingResponse
   const existingEnvelope = record(await existingResponse.json())

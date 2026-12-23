@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 
 import { fmtCurrency } from '../../../lib/supabase'
-import { usePetshopAdvanced } from '../hooks/usePetshopAdvanced'
+import { usePetshopAdvanced } from '../hooks/usePetshopOperations'
 import {
   catalogAppointmentDuration,
   defaultServiceCommissionRate,

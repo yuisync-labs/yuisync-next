@@ -175,3 +175,12 @@ it('uma resposta idempotente confere a venda persistida sem exibir o meio escolh
   expect(screen.queryByText(/^Dinheiro ·/)).not.toBeInTheDocument()
   expect(mocks.rpc.mock.calls.filter(([name]) => name === confirm)).toHaveLength(1)
 })
+
+it.each([{}, { appointment_id:'a1', appointment:{id:'a1',status:'scheduled'} }, { appointment_id:'a2', appointment:{id:'a2',status:'completed'} }])(
+  'bloqueia cobrança de conclusão pendente sem resposta canônica do mesmo atendimento', async data => {
+    mocks.rpc.mockResolvedValue({ data })
+    open(vi.fn(), { ...appt, reconciliationPending:true })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Nenhuma cobrança foi iniciada')
+    expect(screen.queryByRole('button',{name:/confirmar pagamento/i})).not.toBeInTheDocument()
+    expect(mocks.rpc.mock.calls.map(([name])=>name)).toEqual([reconcile])
+  })

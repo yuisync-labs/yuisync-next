@@ -2,6 +2,7 @@ import {
   handleCompatApiRequest as handleBaseCompatApiRequest,
   type CompatRuntimeBindings,
 } from './compatApiRuntime.js'
+import { eligibleSubscriptionIdSql, inconsistentAppointmentPackageScope } from './subscriptionPetScope'
 import { buildPackageCommissionAllocation } from '../../../shared/packageCommissionAllocation.js'
 
 const SUBSCRIPTION_RPC_NAMES = new Set([
@@ -18,6 +19,10 @@ type JsonRecord = Record<string, unknown>
 type AppointmentRow = {
   id: string
   client_id: string
+  pet_id: string
+  version: number
+  transport_option_id: string | null
+  scope_mismatch: number
   status: string
   subtotal_cents: number
   transport_fee_cents: number
@@ -411,7 +416,7 @@ async function packageScheduleStatements(
           tenant_id,module_id,id,subscription_id,appointment_id,appointment_service_position,
           benefit_kind,benefit_key,service_code,state,operation_key,catalog_price_cents,
           version,reserved_at_ms,consumed_at_ms,released_at_ms,created_at_ms,updated_at_ms
-        ) VALUES(?1,?2,?3,?4,?5,?6,'service',?7,?7,'reserved',?8,?9,1,?10,NULL,NULL,?10,?10)
+        ) VALUES(?1,?2,?3,${eligibleSubscriptionIdSql('?1','?2','?5','?4')},?5,?6,'service',?7,?7,'reserved',?8,?9,1,?10,NULL,NULL,?10,?10)
       `).bind(
         scope.tenantId,
         scope.moduleId,
@@ -478,7 +483,10 @@ async function reconcileCompletedAppointment(
   if (authorizationError) return authorizationError
 
   const appointment = await env.DB.prepare(`
-    SELECT id,client_id,status,subtotal_cents,transport_fee_cents,
+    SELECT id,client_id,pet_id,version,status,subtotal_cents,transport_fee_cents,
+           ${inconsistentAppointmentPackageScope} AS scope_mismatch,
+           (SELECT t.option_id FROM appointment_transport t
+             WHERE t.tenant_id=appointments.tenant_id AND t.module_id=appointments.module_id AND t.appointment_id=appointments.id) AS transport_option_id,
            billing_intent_type,subscription_id,subscription_benefit_used,subscription_benefit_status,
            subscription_benefits_json,subscription_label,subscription_discount_cents
     FROM appointments
@@ -519,6 +527,8 @@ async function reconcileCompletedAppointment(
       },
     })
   }
+
+  if (appointment.scope_mismatch) return json({code:'PACKAGE_SCOPE_REVIEW_REQUIRED'},409)
 
   if (appointment.subscription_benefit_status === 'released'
     && appointment.billing_intent_type === 'standalone' && !appointment.subscription_id) {
@@ -561,17 +571,22 @@ async function reconcileCompletedAppointment(
     JOIN subscription_plans sp
       ON sp.tenant_id=cs.tenant_id AND sp.module_id=cs.module_id AND sp.id=cs.plan_id
     WHERE cs.tenant_id=?1 AND cs.module_id=?2 AND cs.client_id=?3
+      AND (cs.pet_id=?5 OR cs.pet_id IS NULL) AND (?4 IS NULL OR cs.id=?4)
       AND cs.status='active' AND sp.status='active'
-    ORDER BY CASE WHEN cs.id=?4 THEN 0 ELSE 1 END, cs.started_at_ms DESC, cs.created_at_ms DESC
+    ORDER BY cs.started_at_ms DESC, cs.created_at_ms DESC, cs.id
     LIMIT 1
   `).bind(
     scope.tenantId,
     scope.moduleId,
     appointment.client_id,
-    appointment.subscription_id || '',
+    appointment.subscription_id,
+    appointment.pet_id,
   ).first<SubscriptionRow>()
 
   if (!subscription) {
+    // Never substitute another active package for an inconsistent explicit link.
+    // Leave existing reservations/charges intact for staff review.
+    if (appointment.subscription_id) return json({code:'PACKAGE_SCOPE_REVIEW_REQUIRED'},409)
     return json({
       data: {
         changed: false,
@@ -630,7 +645,8 @@ async function reconcileCompletedAppointment(
   const existingTransport = existingTransportIndex >= 0 ? nextBenefits[existingTransportIndex] : null
   const transportPlanService = motodogPlanService(planServices)
 
-  if (transportFeeCents > 0 && (existingTransport || transportPlanService)) {
+  const expectedMode = text(transportPlanService?.transport_mode) || 'buscar_e_levar'
+  if (transportFeeCents > 0 && appointment.transport_option_id === expectedMode && (existingTransport || transportPlanService)) {
     const usageKey = transportPlanService
       ? planUsageKey(transportPlanService, 'motodog')
       : text(existingTransport?.key) || 'motodog'
@@ -682,40 +698,48 @@ async function reconcileCompletedAppointment(
   }
 
   const now = Date.now()
-  const statements: D1PreparedStatement[] = [
+  // All stages run in one atomic D1 batch. The first UPDATE is an optimistic
+  // scope/version guard; changes() only permits the next write after a match.
+  // Never touch a sibling's plan, or apply the result of a stale read after a
+  // simultaneous sale, rebooking, package reassignment or benefit consumption.
+  const statements = [
     env.DB.prepare(`
-      UPDATE client_subscriptions
-      SET services_used_json=?1,updated_at_ms=?2
-      WHERE tenant_id=?3 AND module_id=?4 AND id=?5 AND status='active'
-    `).bind(JSON.stringify(usage), now, scope.tenantId, scope.moduleId, subscription.id),
+      UPDATE client_subscriptions AS cs SET services_used_json=?1,updated_at_ms=?2
+      WHERE cs.tenant_id=?3 AND cs.module_id=?4 AND cs.id=?5 AND cs.status='active'
+        AND cs.services_used_json=?8 AND EXISTS (
+          SELECT 1 FROM appointments a JOIN subscription_plans p
+            ON p.tenant_id=cs.tenant_id AND p.module_id=cs.module_id AND p.id=cs.plan_id AND p.status='active'
+          WHERE a.tenant_id=?3 AND a.module_id=?4 AND a.id=?6 AND a.status='completed' AND a.version=?7
+            AND a.client_id=cs.client_id AND (cs.pet_id IS NULL OR cs.pet_id=a.pet_id)
+            AND a.subscription_benefit_status IS NOT 'consumed' AND (a.subscription_id IS NULL OR a.subscription_id=cs.id)
+            AND NOT EXISTS (SELECT 1 FROM sales sale WHERE sale.tenant_id=a.tenant_id AND sale.module_id=a.module_id AND sale.appointment_id=a.id)
+            AND NOT EXISTS (
+              SELECT 1 FROM subscription_benefit_allocations b
+              WHERE b.tenant_id=a.tenant_id AND b.module_id=a.module_id AND b.appointment_id=a.id AND b.state='reserved'
+                AND NOT EXISTS (SELECT 1 FROM client_subscriptions linked WHERE linked.tenant_id=b.tenant_id
+                  AND linked.module_id=b.module_id AND linked.id=b.subscription_id AND linked.client_id=a.client_id
+                  AND (linked.pet_id IS NULL OR linked.pet_id=a.pet_id)))
+        )
+    `).bind(JSON.stringify(usage), now, scope.tenantId, scope.moduleId, subscription.id, appointmentId,
+      appointment.version, subscription.services_used_json),
     env.DB.prepare(`
       UPDATE appointments
       SET subscription_id=?1,subscription_benefit_used=1,subscription_benefit_status='consumed',
           subscription_benefits_json=?2,subscription_label=?3,subscription_discount_cents=?4,
           updated_at_ms=?5,version=version+1
-      WHERE tenant_id=?6 AND module_id=?7 AND id=?8 AND subscription_benefit_status IS NOT 'consumed'
-    `).bind(
-      subscription.id,
-      JSON.stringify(nextBenefits),
-      appointment.subscription_label || subscription.plan_name,
-      discountCents,
-      now,
-      scope.tenantId,
-      scope.moduleId,
-      appointmentId,
-    ),
+      WHERE tenant_id=?6 AND module_id=?7 AND id=?8 AND changes()=1
+    `).bind(subscription.id,JSON.stringify(nextBenefits),appointment.subscription_label || subscription.plan_name,
+      discountCents,now,scope.tenantId,scope.moduleId,appointmentId),
   ]
-
-  for (const position of coveredPositions) {
-    statements.push(env.DB.prepare(`
-      UPDATE appointment_services
-      SET benefit_used=1
-      WHERE tenant_id=?1 AND module_id=?2 AND appointment_id=?3 AND position=?4
-    `).bind(scope.tenantId, scope.moduleId, appointmentId, position))
-  }
+  if (coveredPositions.size) statements.push(env.DB.prepare(`
+    UPDATE appointment_services SET benefit_used=1
+    WHERE tenant_id=?1 AND module_id=?2 AND appointment_id=?3 AND changes()=1
+      AND position IN (SELECT value FROM json_each(?4))
+  `).bind(scope.tenantId,scope.moduleId,appointmentId,JSON.stringify([...coveredPositions])))
 
   try {
-    await env.DB.batch(statements)
+    const result = await env.DB.batch(statements)
+    if (!result[1].meta.changes) return json({code:'PACKAGE_RECONCILIATION_CONFLICT',retry_safe:true},409)
   } catch (error) {
     console.error('compat.subscription.reconcile.failed', {
       tenant_id: scope.tenantId,

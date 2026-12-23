@@ -172,7 +172,7 @@ async function commitAppointment(database: D1Database, context: LunaExecutionCon
   if(transport?.ok&&canonicalJson(transport.data)!==canonicalJson(payload.transport))return{ok:false,code:'TRANSPORT_QUOTE_CHANGED',retryable:false}
   const items = catalog.items as BillingService[]
   const allocations = await automaticAllocations(database, {
-    tenantId: context.tenantId, moduleId: context.moduleId, clientId: customerId,
+    tenantId: context.tenantId, moduleId: context.moduleId, clientId: customerId, petId,
   }, items)
   if (canonicalJson(allocations) !== canonicalJson(payload.benefit_allocations ?? [])) return { ok: false, code: 'PACKAGE_BENEFITS_CHANGED', retryable: false }
   const intent: BillingIntent = { type: 'auto', allocations: [] }

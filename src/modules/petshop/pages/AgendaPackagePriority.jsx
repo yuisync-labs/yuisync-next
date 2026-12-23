@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Bike, CheckCircle2, Crown, PackageCheck } from 'lucide-react'
 
 import { useCatalogPlans } from '../hooks/useCatalogPlans'
-import { usePetshopAdvanced } from '../hooks/usePetshopAdvanced'
+import { usePetshopAdvanced } from '../hooks/usePetshopOperations'
 import {
   buildCatalogUsageSummary,
   matchActiveSubscriptionByText,

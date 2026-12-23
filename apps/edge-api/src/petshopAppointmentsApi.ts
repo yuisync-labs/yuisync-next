@@ -7,6 +7,7 @@ type Scope = { tenantId: string; moduleId: string }
 type JsonRecord = Record<string, unknown>
 
 type AppointmentReadRow = {
+  version: number
   id: string
   client_id: string
   pet_id: string
@@ -144,6 +145,7 @@ function appointmentPayload(row: AppointmentReadRow) {
   const first = record(serviceItems[0])
   return {
     id: row.id,
+    version: row.version,
     pet_id: row.pet_id,
     client_id: row.client_id,
     service_type: text(first.code) || null,
@@ -205,7 +207,7 @@ function appointmentPayload(row: AppointmentReadRow) {
 }
 
 const APPOINTMENT_READ_SQL = `
-  SELECT a.id,a.client_id,a.pet_id,a.scheduled_at_ms,a.duration_min,a.service_group,a.status,a.source,
+  SELECT a.id,a.version,a.client_id,a.pet_id,a.scheduled_at_ms,a.duration_min,a.service_group,a.status,a.source,
     a.subtotal_cents,a.notes,a.created_at_ms,a.updated_at_ms,a.employee_id,a.groomer_id,a.grooming_machine_no,
     a.responsible_staff_key,a.responsible_staff_name,a.delivery_staff_key,a.delivery_staff_name,
     t.option_id AS transport_mode,o.label AS transport_label,t.pickup_address AS transport_address,

@@ -4,6 +4,14 @@ import { runVisualPreviewQuery, runVisualPreviewRpc } from '../../../lib/visualP
 const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '')
 
 const ERROR_MESSAGES = Object.freeze({
+  APPOINTMENT_NOTE_CHANGED: 'O pet ou a observação mudou em outra tela. Feche e abra o agendamento antes de editar novamente.',
+  APPOINTMENT_MOVE_CONFLICT: 'Este agendamento mudou em outra tela. Atualize a agenda antes de mover de novo.',
+  APPOINTMENT_MOVE_CLOSED: 'Este agendamento já foi concluído ou cancelado e não pode ser movido.',
+  SCHEDULE_CAPACITY_EXCEEDED: 'Não há vaga nesse horário. Escolha outro horário.',
+  SCHEDULE_POLICY_CHANGED: 'As regras de horário mudaram. Confira a agenda antes de mover.',
+  TRANSPORT_REPREPARATION_REQUIRED: 'O transporte está reservado. Reagende o transporte antes de mover o atendimento.',
+  TRANSPORT_CAPACITY_EXCEEDED: 'Não há transporte disponível nesse horário.',
+  PACKAGE_RECONCILIATION_REQUIRED: 'O pacote precisa ser conferido antes de mover o atendimento.',
   INVALID_RESPONSIBLE_STAFF: 'Selecione um responsável válido.',
   APPOINTMENT_NOT_FOUND: 'Este atendimento não foi encontrado. Atualize a página e tente novamente.',
   APPOINTMENT_NOT_COMPLETED: 'Somente atendimentos concluídos podem entrar no fechamento de comissões.',

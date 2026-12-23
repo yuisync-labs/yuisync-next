@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('../../../shared/hooks/useClients', () => ({ useClients: () => ({ clients: mocks.pets, load: mocks.load, removeTutor: mocks.removeTutor, remove: mocks.remove, speciesIcon: () => () => null }) }))
 vi.mock('../../../shared/hooks/useAppointments', () => ({ useAppointments: () => ({ appointments: [], serviceLabel: x => x, statusBadge: () => ({}) }) }))
-vi.mock('../hooks/usePetshopAdvanced', () => ({ usePetshopAdvanced: () => ({ loadPlans: async () => [], loadClientSubscriptions: async () => [], saveClientSubscription: vi.fn() }) }))
+vi.mock('../hooks/usePetshopOperations', () => ({ usePetshopAdvanced: () => ({ loadPlans: async () => [], loadClientSubscriptions: async () => [], saveClientSubscription: vi.fn() }) }))
 vi.mock('../../../context/ModuleContext', () => ({ useModuleCtx: () => ({ activeModuleId: 'petshop' }) }))
 vi.mock('../../../context/AuthContext', () => ({ useAuthCtx: () => ({ activeTenantId: 'tenant' }) }))
 vi.mock('../../../lib/supabase', () => ({ fmtCurrency: x => x, fmtDate: x => x }))

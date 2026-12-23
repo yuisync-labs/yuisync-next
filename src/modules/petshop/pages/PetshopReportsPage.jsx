@@ -24,7 +24,7 @@ import { useAuthCtx } from '../../../context/AuthContext'
 import { useModuleCtx } from '../../../context/ModuleContext'
 import { fmtCurrency } from '../../../lib/supabase'
 import { normalizeOperationalStaff } from '../../../../shared/petshopOperations'
-import { usePetshopAdvanced } from '../hooks/usePetshopAdvanced'
+import { usePetshopAdvanced } from '../hooks/usePetshopOperations'
 import {
   buildCommissionRows,
   hydrateLegacyCommissionAppointments,

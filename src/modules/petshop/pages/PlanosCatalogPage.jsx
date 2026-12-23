@@ -18,7 +18,7 @@ import {
 import { fmtCurrency } from '../../../lib/supabase'
 import { useClients } from '../../../shared/hooks/useClients'
 import { useCatalogPlans } from '../hooks/useCatalogPlans'
-import { usePetshopAdvanced, BILLING_CYCLES } from '../hooks/usePetshopAdvanced'
+import { usePetshopAdvanced, BILLING_CYCLES } from '../hooks/usePetshopOperations'
 import {
   MOTODOG_PLAN_SERVICE,
   buildCatalogUsageSummary,

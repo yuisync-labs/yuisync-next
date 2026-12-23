@@ -15,8 +15,8 @@ vi.mock('../../../shared/hooks/useAppointments', () => ({ useAppointments: () =>
   statusBadge: status => ({ label: status === 'concluido' ? 'Concluído' : 'Agendado', cls: '' }),
 }) }))
 vi.mock('../../../shared/hooks/useClients', () => ({ useClients: () => ({ clients: [], load: mocks.load, search: vi.fn() }) }))
-vi.mock('../hooks/usePetshopAdvanced', () => ({ usePetshopAdvanced: () => ({ loadPetshopServices: mocks.services }) }))
-vi.mock('../hooks/useCatalogPlans', () => ({ useCatalogPlans: () => ({ loadSubscriptions: mocks.subscriptions }) }))
+vi.mock('../hooks/usePetshopAdvanced', () => ({ usePetshopServiceReader: () => mocks.services }))
+vi.mock('../hooks/useSubscriptionReader', () => ({ useSubscriptionReader: () => mocks.subscriptions }))
 vi.mock('../../../context/ModuleContext', () => ({ useModuleCtx: () => ({ activeModuleId: 'petshop' }) }))
 vi.mock('../../../context/AuthContext', () => ({ useAuthCtx: () => ({ activeTenantId: mocks.scope, storeSettings: {} }) }))
 

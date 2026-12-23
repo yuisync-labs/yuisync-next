@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Gift, Plus, RefreshCw, Save, ShieldAlert, Star, Trophy, X } from 'lucide-react'
-import { usePetshopAdvanced } from '../hooks/usePetshopAdvanced'
+import { usePetshopAdvanced } from '../hooks/usePetshopOperations'
 import { useClients } from '../../../shared/hooks/useClients'
 
 const LOYALTY_GUIDE = [

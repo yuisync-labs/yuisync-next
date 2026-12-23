@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from 'react'
+import { useMemo, useState, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { DateTime } from 'luxon'
 import {
@@ -37,7 +37,7 @@ import {
   updateSubscriptionUsageCommand,
   withPackageScheduleCommandPayload,
 } from '../lib/planCommands'
-import { usePetshopAdvanced, BILLING_CYCLES } from '../hooks/usePetshopAdvanced'
+import { usePetshopAdvanced, BILLING_CYCLES } from '../hooks/usePetshopOperations'
 import {
   MOTODOG_PLAN_SERVICE,
   effectiveSubscriptionStatus,
@@ -881,7 +881,15 @@ function CancelSubscriptionModal({ subscription, onClose, onConfirm }) {
 export default function PlanosNativePage({ setPage }) {
   const { activeTenantId } = useAuthCtx()
   const { activeModuleId } = useModuleCtx()
+  return <ScopedPlanosNativePage key={JSON.stringify([activeTenantId, activeModuleId])} {...{ setPage, activeTenantId, activeModuleId }} />
+}
+
+function ScopedPlanosNativePage({ setPage, activeTenantId, activeModuleId }) {
   const { clients, load: loadClients } = useClients()
+  const mounted = useRef(true)
+  const listRevision = useRef(0)
+  const pickerPending = useRef(false)
+  const [openingPicker, setOpeningPicker] = useState(false)
   const { loadPetshopServices } = usePetshopAdvanced()
   const { loadPlans, savePlan, loadSubscriptions, saveSubscription } = useCatalogPlans()
   const moduleId = activeModuleId || 'petshop'
@@ -918,6 +926,8 @@ export default function PlanosNativePage({ setPage }) {
   )).length
 
   async function reload() {
+    if (!mounted.current) return
+    const rev = ++listRevision.current
     setLoading(true)
     setError('')
     try {
@@ -926,20 +936,47 @@ export default function PlanosNativePage({ setPage }) {
         loadSubscriptions({ cycleDates: true }),
         loadPetshopServices(),
       ])
+      if (!mounted.current || rev !== listRevision.current) return
       setCatalogServices(catalogRows || [])
       setPlans((planRows || []).map((plan) => ({ ...plan, services: enrichPlanServices(plan.services, catalogRows || []) })))
       setSubscriptions(subscriptionRows || [])
     } catch (loadError) {
-      setError(loadError?.message || 'Não foi possível carregar os pacotes.')
+      if (mounted.current && rev === listRevision.current) setError(loadError?.message || 'Não foi possível carregar os pacotes.')
     } finally {
-      setLoading(false)
+      if (mounted.current && rev === listRevision.current) setLoading(false)
     }
   }
 
   useEffect(() => {
-    void loadClients()
+    mounted.current = true
     void reload()
+    return () => { mounted.current = false; listRevision.current++ }
   }, [])
+
+  async function openSubscription(context = {}) {
+    if (!activeTenantId || pickerPending.current) return
+    if (context.renewalOf?.pet_id || !plans.some((plan) => plan.active)) {
+      setSubscriptionModal(context)
+      return
+    }
+    pickerPending.current = true
+    setOpeningPicker(true)
+    setError('')
+    try {
+      // Read on intent, not when merely looking at balances. Reopening sees
+      // pets entered on another terminal. Wait for the legacy pet lookup
+      // before mounting the renewal form (its initial selection is one-shot).
+      const ok = await loadClients('', true)
+      if (!mounted.current) return
+      if (ok) setSubscriptionModal(context)
+      else setError('Não foi possível carregar os clientes. Tente abrir a venda de novo.')
+    } catch {
+      if (mounted.current) setError('Não foi possível carregar os clientes. Tente abrir a venda de novo.')
+    } finally {
+      pickerPending.current = false
+      if (mounted.current) setOpeningPicker(false)
+    }
+  }
 
   async function handleSavePlan(payload) {
     await savePlan(payload)
@@ -962,10 +999,12 @@ export default function PlanosNativePage({ setPage }) {
   async function handleSaveSubscription(payload) {
     let subscription = await saveSubscription(payload)
     subscription = await persistPendingSchedule(subscription)
-    await reload()
-    if (subscription?.status === 'pending_payment') {
+    if (subscription?.status === 'pending_payment' && subscription.id && setPage) {
+      // This tab is being replaced by checkout, which reads its own data.
       focusSubscriptionPayment(subscription.id)
+      return
     }
+    await reload()
   }
 
   function renewSubscription(subscription) {
@@ -994,7 +1033,7 @@ export default function PlanosNativePage({ setPage }) {
     }
 
     setError('')
-    setSubscriptionModal({
+    void openSubscription({
       renewalOf: subscription,
       pendingSubscription: pendingRenewal || null,
     })
@@ -1023,7 +1062,7 @@ export default function PlanosNativePage({ setPage }) {
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={reload} className="btn btn-secondary"><RefreshCw size={15}/> Atualizar</button>
           <button type="button" onClick={() => setPage?.('pets')} className="btn btn-secondary"><PawPrint size={15}/> Clientes & Pets</button>
-          <button type="button" onClick={() => setSubscriptionModal({})} className="btn btn-secondary"><Repeat2 size={15}/> Vender pacote</button>
+          <button type="button" onClick={() => openSubscription()} disabled={openingPicker || loading || !activeTenantId} className="btn btn-secondary"><Repeat2 size={15}/> {openingPicker ? 'Carregando clientes...' : 'Vender pacote'}</button>
           <button type="button" onClick={() => setPlanModal({})} className="btn btn-primary"><Plus size={15}/> Novo pacote</button>
         </div>
       </div>

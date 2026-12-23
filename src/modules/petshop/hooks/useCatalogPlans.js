@@ -1,13 +1,13 @@
 import { useCallback } from 'react'
 import { DateTime } from 'luxon'
+import { useSubscriptionReader } from './useSubscriptionReader'
 
 import { useAuthCtx } from '../../../context/AuthContext'
 import { useModuleCtx } from '../../../context/ModuleContext'
 import { todayISO } from '../../../lib/supabase'
-import { distinctSubscriptions, normalizeCatalogPlanServices } from '../lib/catalogPlanServices'
+import { normalizeCatalogPlanServices } from '../lib/catalogPlanServices'
 import {
   loadPlansCommand,
-  loadSubscriptionsCommand,
   savePlanCommand,
   saveSubscriptionCommand,
 } from '../lib/planCommands'
@@ -61,19 +61,7 @@ export function useCatalogPlans() {
     }
   }, [activeTenantId, moduleId])
 
-  const loadSubscriptions = useCallback(async ({ cycleDates = false, agendaPetId } = {}) => {
-    if (!activeTenantId) return []
-    const rows = await loadSubscriptionsCommand({ tenantId: activeTenantId, moduleId, cycleDates, agendaPetId })
-    return distinctSubscriptions(rows).map((subscription) => ({
-      ...subscription,
-      subscription_plans: subscription.subscription_plans
-        ? {
-            ...subscription.subscription_plans,
-            services: normalizeCatalogPlanServices(subscription.subscription_plans.services),
-          }
-        : null,
-    }))
-  }, [activeTenantId, moduleId])
+  const loadSubscriptions = useSubscriptionReader()
 
   const saveSubscription = useCallback(async (payload = {}) => {
     if (!activeTenantId) throw new Error('Selecione uma empresa ativa antes de salvar a assinatura.')

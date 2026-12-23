@@ -1,4 +1,6 @@
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { applyListChange, olderThan } from './appointmentListRead'
+import { accessReadKey, pendingReadPool, readOnceWhilePending, readScopeTag, retainReadPool } from './scopedPendingRead'
 import { supabase, todayISO, getTimezoneOffset } from '../../lib/supabase'
 import { useModuleCtx } from '../../context/ModuleContext'
 import { useAuthCtx } from '../../context/AuthContext'
@@ -327,16 +329,79 @@ async function consumeSubscriptionBenefit(moduleId, tenantId, benefit) {
   if (response.error) throw response.error
 }
 
+const serviceLabel = (type) => {
+  const labels = {
+    banho: 'Banho',
+    tosa: 'Tosa',
+    banho_e_tosa: 'Banho & Tosa',
+    escovacao: 'Escovacao',
+    veterinario: 'Veterinario',
+    consulta: 'Consulta',
+    vacina: 'Vacina',
+    motoboy: 'Motoboy/Transporte',
+    outro: 'Outro',
+  }
+  if (labels[type]) return labels[type]
+  const normalized = String(type || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  if (/banho.*tosa|tosa.*banho/.test(normalized)) return 'Banho & Tosa'
+  if (/banho/.test(normalized)) return 'Banho'
+  if (/tosa|higien/.test(normalized)) return 'Tosa'
+  if (/vacina/.test(normalized)) return 'Vacina'
+  if (/vet|consulta|clinica|medico/.test(normalized)) return 'Veterinario'
+  return type
+}
+
+const statusBadge = (status) => ({
+  agendado: { cls: 'badge-amber', label: 'Agendado' },
+  confirmado: { cls: 'badge-blue', label: 'Confirmado' },
+  em_andamento: { cls: 'badge-purple', label: 'Em andamento' },
+  concluido: { cls: 'badge-green', label: 'Concluido' },
+  cancelado: { cls: 'badge-red', label: 'Cancelado' },
+  no_show: { cls: 'badge-gray', label: 'No-show' },
+}[status] || { cls: 'badge-gray', label: status })
+
+
 export function useAppointments() {
   const [appointments, setAppointments] = useState([])
   const appointmentsRef = useRef(appointments)
   const loadRequestRef = useRef(0)
-  const stateRevisionRef = useRef(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const channelRef = useRef(null)
   const { activeModuleId } = useModuleCtx()
-  const { activeTenantId } = useAuthCtx()
+  const { activeTenantId, session, profile } = useAuthCtx()
+  const accessKey = accessReadKey('appointments', activeTenantId, activeModuleId, profile)
+  const scope = useMemo(() => ({
+    pool: pendingReadPool(session, accessKey), live: false, filters: null,
+    changes: null, optimistic: new Map(),
+  }), [session, accessKey])
+
+  // Do not display a previous identity's rows while the next snapshot loads.
+  useLayoutEffect(() => {
+    const releasePool = retainReadPool(scope.pool)
+    scope.live = true
+    appointmentsRef.current = []
+    setAppointments([])
+    setError(null)
+    setLoading(false)
+    return () => {
+      scope.live = false
+      releasePool()
+      scope.changes = null
+      scope.optimistic.clear()
+      loadRequestRef.current += 1
+    }
+  }, [scope])
+
+  const acceptChange = useCallback((change) => {
+    if (!scope.live) return
+    const id = String(change.appointment?.id ?? change.id)
+    const previous = scope.changes?.get(id)
+    if (olderThan(change.appointment, previous?.appointment)) return
+    scope.changes?.set(id, change)
+    const filters = scope.filters
+    setAppointments(current => applyListChange(current, change, filters))
+  }, [scope])
 
   useEffect(() => {
     appointmentsRef.current = appointments
@@ -347,17 +412,16 @@ export function useAppointments() {
     const syncAppointmentState = (event) => {
       const detail = event?.detail || {}
       if (detail.moduleId && detail.moduleId !== activeModuleId) return
-      if (detail.tenantId && activeTenantId && detail.tenantId !== activeTenantId) return
-      stateRevisionRef.current += 1
-      if (detail.type === 'remove') {
-        setAppointments((current) => current.filter((item) => String(item?.id) !== String(detail.id)))
-        return
-      }
-      if (detail.appointment) setAppointments((current) => mergeAppointmentState(current, detail.appointment))
+      if (detail.tenantId && detail.tenantId !== activeTenantId) return
+      if (detail.scopeTag && detail.scopeTag !== readScopeTag(scope.pool)) return
+      if (detail.type !== 'remove' && !detail.appointment?.id) return
+      scope.pool?.clear() // new reads after this write cannot join a pre-write GET
+      scope.optimistic.delete(String(detail.appointment?.id ?? detail.id))
+      acceptChange(detail)
     }
     window.addEventListener(APPOINTMENT_SYNC_EVENT, syncAppointmentState)
     return () => window.removeEventListener(APPOINTMENT_SYNC_EVENT, syncAppointmentState)
-  }, [activeModuleId, activeTenantId])
+  }, [activeModuleId, activeTenantId, acceptChange, scope])
 
   const fetchAppointmentById = useCallback(async (appointmentId) => {
     if (!activeModuleId || !appointmentId) return null
@@ -414,7 +478,7 @@ export function useAppointments() {
   const load = useCallback(async (filters = {}) => {
     if (!activeModuleId) return
     const requestId = ++loadRequestRef.current
-    const revision = stateRevisionRef.current
+    if (!scope.live || (activeModuleId === 'petshop' && session === null)) return
     setLoading(true)
     setError(null)
     const tz = getTimezoneOffset()
@@ -423,20 +487,26 @@ export function useAppointments() {
       if (activeModuleId === 'petshop') {
         const startDate = filters.startDate || filters.date || filters.endDate
         const endDate = filters.endDate || filters.date || filters.startDate
-        const rows = await listAppointmentsCommand({
-          tenantId: activeTenantId,
-          moduleId: activeModuleId,
-          filters: {
-            start: startDate ? `${startDate}T00:00:00${tz}` : null,
-            end: endDate ? `${endDate}T23:59:59.999${tz}` : null,
-            status: filters.status,
-            service_type: filters.service_type,
-            employee_id: filters.employee_id,
-          },
-        })
-        // A response started before a mutation/sync must not restore stale cards.
-        if (requestId === loadRequestRef.current && revision === stateRevisionRef.current) {
-          setAppointments(rows.map(mapAppointmentRow))
+        const query = {
+          start: startDate ? `${startDate}T00:00:00${tz}` : null,
+          end: endDate ? `${endDate}T23:59:59.999${tz}` : null,
+          status: filters.status || null,
+          service_type: filters.service_type || null,
+          employee_id: filters.employee_id || null,
+        }
+        // Only the most recent list for this hook may publish. Journal local
+        // events *by id* while pending, retaining the rest of the snapshot.
+        scope.filters = query
+        const changes = new Map()
+        scope.changes = changes
+        const rows = await readOnceWhilePending(scope.pool, query, () => listAppointmentsCommand({
+          tenantId: activeTenantId, moduleId: activeModuleId, filters: query,
+        }))
+        if (scope.live && requestId === loadRequestRef.current) {
+          let current = rows.map(mapAppointmentRow)
+          for (const change of changes.values()) current = applyListChange(current, change, query)
+          for (const change of scope.optimistic.values()) current = applyListChange(current, change, query)
+          setAppointments(current)
         }
         return
       }
@@ -503,19 +573,28 @@ export function useAppointments() {
           ...item,
           clients: clientMap.get(item.client_id) || null,
         }))
-        setAppointments(await enrichAppointmentsWithTransport(activeModuleId, activeTenantId, rows))
+        const enriched = await enrichAppointmentsWithTransport(activeModuleId, activeTenantId, rows)
+        if (scope.live && requestId === loadRequestRef.current) setAppointments(enriched)
         return
       }
 
       if (response.error) throw response.error
       const rows = (response.data || []).map(mapAppointmentRow)
-      setAppointments(await enrichAppointmentsWithTransport(activeModuleId, activeTenantId, rows))
+      const enriched = await enrichAppointmentsWithTransport(activeModuleId, activeTenantId, rows)
+      if (scope.live && requestId === loadRequestRef.current) setAppointments(enriched)
     } catch (e) {
-      if (requestId === loadRequestRef.current) setError(e.message)
+      if (requestId === loadRequestRef.current) {
+        if (activeModuleId === 'petshop' && [401, 403].includes(e?.status)) {
+          scope.pool?.clear()
+          scope.optimistic.clear()
+          setAppointments([])
+        }
+        setError(e.message)
+      }
     } finally {
-      if (requestId === loadRequestRef.current) setLoading(false)
+      if (requestId === loadRequestRef.current) { scope.changes = null; setLoading(false) }
     }
-  }, [activeModuleId, activeTenantId])
+  }, [activeModuleId, activeTenantId, scope, session])
 
   const subscribeRealtime = useCallback((date = todayISO()) => {
     if (!activeModuleId) return
@@ -546,8 +625,7 @@ export function useAppointments() {
           idempotency_key: payload.idempotency_key || crypto.randomUUID(),
         },
       }))
-      setAppointments((current) => mergeAppointmentState(current, created))
-      emitAppointmentSync({ type: 'upsert', appointment: created, moduleId: activeModuleId, tenantId: activeTenantId })
+      if (scope.live || scope.pool) emitAppointmentSync({ scopeTag: readScopeTag(scope.pool), type: 'upsert', appointment: created, moduleId: activeModuleId, tenantId: activeTenantId })
       return created
     }
 
@@ -572,21 +650,26 @@ export function useAppointments() {
     setAppointments((current) => mergeAppointmentState(current, created))
     emitAppointmentSync({ type: 'upsert', appointment: created, moduleId: activeModuleId, tenantId: activeTenantId })
     return created
-  }, [activeModuleId, activeTenantId, fetchAppointmentById])
+  }, [activeModuleId, activeTenantId, fetchAppointmentById, scope])
 
   const update = useCallback(async (id, payload) => {
     if (!activeTenantId) throw new Error('Selecione uma empresa ativa antes de salvar o agendamento.')
     const apiPayload = normalizeAppointmentPayload(payload)
 
     if (activeModuleId === 'petshop') {
-      stateRevisionRef.current += 1
+      scope.pool?.clear()
       const previous = appointmentsRef.current.find((appointment) => String(appointment?.id) === String(id))
       // Reflect schedule changes immediately while the Worker persists them.
       // This keeps drag-and-drop anchored to the pointer instead of waiting
       // for the network round trip before the card moves.
-      if (previous) {
+      const completing = apiPayload.status === 'concluido'
+      // Never expose a paid/completed action while the transition is in flight.
+      let pendingMove
+      if (previous && !completing) {
         const optimistic = mapAppointmentRow({ ...previous, ...apiPayload })
-        setAppointments((current) => mergeAppointmentState(current, optimistic))
+        pendingMove = { type: 'upsert', appointment: optimistic }
+        scope.optimistic.set(String(id), pendingMove)
+        acceptChange(pendingMove)
       }
       let updated
       try {
@@ -597,11 +680,37 @@ export function useAppointments() {
           payload: { ...apiPayload, source: payload.source || 'manual' },
         }))
       } catch (error) {
-        if (previous) setAppointments((current) => mergeAppointmentState(current, previous))
+        if (!scope.live) throw error
+        const detail = error?.details
+        if (completing && detail?.appointment_id === id && detail.appointment_completed === true && detail.retry_safe === true
+          && ['APPOINTMENT_COMPLETION_PACKAGE_RECONCILIATION_FAILED', 'APPOINTMENT_COMPLETION_PACKAGE_RECONCILIATION_UNAVAILABLE'].includes(detail.code)) {
+          // Status was committed; commercial fields remain unverified. One
+          // scoped read, never a second transition/payment. A fresh canonical
+          // read can also show a concurrent reopen and must take precedence.
+          let current = null, accessLost = false
+          try { current = await fetchAppointmentById(id) } catch (readError) {
+            accessLost = [401, 403, 404].includes(readError?.status)
+          }
+          if (!scope.live) throw error
+          const canReuseParty = !accessLost && previous && (!apiPayload.pet_id || apiPayload.pet_id === (previous.pet_id || previous.pets?.id))
+          const known = current?.id === id ? current : canReuseParty ? { ...previous, status: 'concluido' } : null
+          if (known) emitAppointmentSync({ scopeTag: readScopeTag(scope.pool), type: 'upsert', appointment: {
+            ...known, reconciliationPending: known.status === 'concluido',
+          }, tenantId: activeTenantId, moduleId: activeModuleId })
+          else if (previous) emitAppointmentSync({ scopeTag: readScopeTag(scope.pool), type: 'remove', id, tenantId: activeTenantId, moduleId: activeModuleId })
+          const pending = new Error(accessLost ? 'Feche a janela: o atendimento não está mais disponível para sua conta. Nenhuma cobrança foi iniciada.' : known && known.status !== 'concluido'
+            ? 'O atendimento mudou em outra tela. Feche e confira a situação atual na Agenda.'
+            : 'Atendimento concluído. A conciliação do pacote ficou pendente; nenhuma cobrança foi iniciada. Feche e confira o atendimento na Agenda.')
+          pending.completionCommitted = true
+          throw pending
+        }
+        if (pendingMove && scope.optimistic.get(String(id)) === pendingMove) {
+          scope.optimistic.delete(String(id))
+          acceptChange({ type: 'upsert', appointment: previous })
+        }
         throw error
       }
-      setAppointments((current) => mergeAppointmentState(current, updated))
-      emitAppointmentSync({ type: 'upsert', appointment: updated, moduleId: activeModuleId, tenantId: activeTenantId })
+      if (scope.live || scope.pool) emitAppointmentSync({ scopeTag: readScopeTag(scope.pool), type: 'upsert', appointment: updated, moduleId: activeModuleId, tenantId: activeTenantId })
       return updated
     }
 
@@ -654,7 +763,7 @@ export function useAppointments() {
     setAppointments((current) => mergeAppointmentState(current, updated))
     emitAppointmentSync({ type: 'upsert', appointment: updated, moduleId: activeModuleId, tenantId: activeTenantId })
     return updated
-  }, [activeModuleId, activeTenantId, fetchAppointmentById])
+  }, [activeModuleId, activeTenantId, fetchAppointmentById, acceptChange, scope])
 
   const updateStatus = (id, status, extra = {}) => {
     if (
@@ -675,8 +784,7 @@ export function useAppointments() {
         moduleId: activeModuleId,
         appointmentId: id,
       })
-      setAppointments((current) => current.filter((appointment) => String(appointment?.id) !== String(id)))
-      emitAppointmentSync({ type: 'remove', id, moduleId: activeModuleId, tenantId: activeTenantId })
+      if (scope.live || scope.pool) emitAppointmentSync({ scopeTag: readScopeTag(scope.pool), type: 'remove', id, moduleId: activeModuleId, tenantId: activeTenantId })
       return
     }
 
@@ -694,7 +802,7 @@ export function useAppointments() {
     if (response.error) throw response.error
     setAppointments((current) => current.filter((appointment) => String(appointment?.id) !== String(id)))
     emitAppointmentSync({ type: 'remove', id, moduleId: activeModuleId, tenantId: activeTenantId })
-  }, [activeModuleId, activeTenantId])
+  }, [activeModuleId, activeTenantId, scope])
 
   const todayStats = () => {
     const today = todayISO()
@@ -709,36 +817,6 @@ export function useAppointments() {
     }
   }
 
-  const serviceLabel = (type) => {
-    const labels = {
-      banho: 'Banho',
-      tosa: 'Tosa',
-      banho_e_tosa: 'Banho & Tosa',
-      escovacao: 'Escovacao',
-      veterinario: 'Veterinario',
-      consulta: 'Consulta',
-      vacina: 'Vacina',
-      motoboy: 'Motoboy/Transporte',
-      outro: 'Outro',
-    }
-    if (labels[type]) return labels[type]
-    const normalized = String(type || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-    if (/banho.*tosa|tosa.*banho/.test(normalized)) return 'Banho & Tosa'
-    if (/banho/.test(normalized)) return 'Banho'
-    if (/tosa|higien/.test(normalized)) return 'Tosa'
-    if (/vacina/.test(normalized)) return 'Vacina'
-    if (/vet|consulta|clinica|medico/.test(normalized)) return 'Veterinario'
-    return type
-  }
-
-  const statusBadge = (status) => ({
-    agendado: { cls: 'badge-amber', label: 'Agendado' },
-    confirmado: { cls: 'badge-blue', label: 'Confirmado' },
-    em_andamento: { cls: 'badge-purple', label: 'Em andamento' },
-    concluido: { cls: 'badge-green', label: 'Concluido' },
-    cancelado: { cls: 'badge-red', label: 'Cancelado' },
-    no_show: { cls: 'badge-gray', label: 'No-show' },
-  }[status] || { cls: 'badge-gray', label: status })
 
   return {
     appointments,

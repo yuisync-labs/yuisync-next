@@ -35,13 +35,17 @@ export async function readAppointmentSales({ tenantId, moduleId, ids }) {
   return response.data || []
 }
 
-export async function reconcileCheckoutAppointment(appointment) {
+export async function reconcileCheckoutAppointment(appointment, { requireConfirmed = false } = {}) {
   const result = await supabase.rpc('reconcile_petshop_completed_appointment_package', { p_appointment_id: appointment.id })
   if (result.error) {
     if (String(result.error.message || '').includes('reconcile_petshop_completed_appointment_package')) {
       throw new Error('Aplique a migration 20260729172000_petshop_checkout_package_reconciliation.sql antes de usar o fechamento.')
     }
     throw result.error
+  }
+  if (requireConfirmed && (result.data?.appointment_id !== appointment.id
+    || result.data?.appointment?.id !== appointment.id || result.data?.appointment?.status !== 'completed')) {
+    throw new Error('Não foi possível confirmar a conclusão e os valores deste atendimento. Nenhuma cobrança foi iniciada.')
   }
   return { ...appointment, ...result.data?.appointment, client: appointment.client }
 }

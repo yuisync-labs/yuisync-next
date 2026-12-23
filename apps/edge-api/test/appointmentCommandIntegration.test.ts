@@ -163,6 +163,36 @@ describe('appointment command policy in workerd', () => {
         })],
       })
 
+
+      // Native PATCH and real workerd/D1: prevent any service snapshot rewrite
+      // from passing unnoticed, even if replacement rows look identical.
+      const id = firstBody.data.appointment_id
+      const notePatch = async (body: Record<string, unknown>, tenant = tenantId) => handlePetshopAppointmentsApiRequest(new Request(
+        `https://edge.test/api/petshop/appointments/${id}`, {
+          method: 'PATCH', headers: { 'content-type': 'application/json', cookie, 'x-tenant-id': tenant, 'x-module-id': 'petshop' },
+          body: JSON.stringify(body),
+        }), bindings())
+      const dbForNote = bindings().DB
+      const beforeNote = await dbForNote.prepare('SELECT notes,version,subtotal_cents,status FROM appointments WHERE tenant_id=? AND id=?').bind(tenantId,id).first<{notes:string|null,version:number,subtotal_cents:number,status:string}>()
+      const edit = {notes: 'Notas atualizadas', expected_pet_id: petId, expected_notes: beforeNote!.notes || '', source:'manual'}
+      await dbForNote.prepare("CREATE TRIGGER note_test_no_delete BEFORE DELETE ON appointment_services BEGIN SELECT RAISE(ABORT, 'unexpected deletion'); END").run()
+      await dbForNote.prepare("CREATE TRIGGER note_test_no_item_update BEFORE UPDATE ON appointment_services BEGIN SELECT RAISE(ABORT, 'unexpected snapshot'); END").run()
+      try {
+        expect((await notePatch(edit,'other-' + tenantId))?.status).toBe(403)
+        expect((await notePatch({...edit, expected_pet_id: 'different'}))?.status).toBe(409)
+        expect((await notePatch({...edit, price:0}))?.status).toBe(400)
+        const success = await notePatch(edit)
+        expect(success?.status).toBe(200)
+        await expect(success?.json()).resolves.toMatchObject({appointment:{id,notes:edit.notes,price:55,status:'agendado'}})
+        expect((await notePatch({...edit,notes:'Tentativa desatualizada'}))?.status).toBe(409)
+        expect((await notePatch(edit))?.status).toBe(200)
+        const afterNote = await dbForNote.prepare('SELECT notes,version,subtotal_cents,status FROM appointments WHERE tenant_id=? AND id=?').bind(tenantId,id).first()
+        expect(afterNote).toEqual({...beforeNote,version:beforeNote!.version+1,notes:edit.notes})
+      } finally {
+        await dbForNote.prepare('DROP TRIGGER note_test_no_delete').run()
+        await dbForNote.prepare('DROP TRIGGER note_test_no_item_update').run()
+      }
+
       const appointmentTime = '2026-10-15T13:00:00.000Z'
       const filters: { params: Record<string, string>; includesAppointment: boolean }[] = [
         { params: {}, includesAppointment: true },

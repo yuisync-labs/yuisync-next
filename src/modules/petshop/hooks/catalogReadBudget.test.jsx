@@ -1,6 +1,6 @@
 import { renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { usePetshopAdvanced } from './usePetshopAdvanced'
+import { usePetshopAdvanced } from './usePetshopOperations'
 import { useProducts } from '../../../shared/hooks/useProducts'
 
 const m = vi.hoisted(() => ({ from: vi.fn() }))

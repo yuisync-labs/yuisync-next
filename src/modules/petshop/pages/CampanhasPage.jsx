@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Eye, Megaphone, RefreshCw, ShieldAlert, Users } from 'lucide-react'
-import { usePetshopAdvanced, CAMPAIGN_TEMPLATES } from '../hooks/usePetshopAdvanced'
+import { usePetshopAdvanced, CAMPAIGN_TEMPLATES } from '../hooks/usePetshopOperations'
 
 export default function CampanhasPage() {
   const { loadCampaignAudience } = usePetshopAdvanced()
