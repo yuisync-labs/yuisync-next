@@ -147,7 +147,9 @@
 
   .yuisync-agenda-date-nav {
     grid-area: date;
-    width: max-content;
+    width: fit-content;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .yuisync-agenda-search {

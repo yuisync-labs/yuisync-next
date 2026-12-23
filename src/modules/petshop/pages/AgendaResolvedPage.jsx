@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import AgendaPage from './AgendaPage'
 import { useAppointments } from '../../../shared/hooks/useAppointments'
 import { useAuthCtx } from '../../../context/AuthContext'
-import { fmtCurrency, todayISO } from '../../../lib/supabase'
+import { fmtCurrency } from '../../../lib/supabase'
 import { receiptShell, writeAndPrint } from '../../../lib/agendaReceiptPrint'
 import {
   appointmentInterval,
@@ -13,7 +13,6 @@ import {
   moneyNumber,
   normalizeText,
   normalizeTransportOptions,
-  parseAgendaDate,
   slotTimeFromAria,
   transportFeeForMode,
 } from './agendaOperationalCore'
@@ -56,7 +55,7 @@ function findScrollableAncestor(element) {
   return document.scrollingElement || document.documentElement
 }
 
-function ResolvedAgendaOperations({ onOpenPayment, agendaPeriod, refreshVersion }) {
+function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, refreshVersion }) {
   const { storeSettings, activeTenantId } = useAuthCtx()
   const {
     appointments,
@@ -68,7 +67,6 @@ function ResolvedAgendaOperations({ onOpenPayment, agendaPeriod, refreshVersion 
     serviceLabel,
     statusBadge,
   } = useAppointments()
-  const [selectedDate, setSelectedDate] = useState(todayISO())
   // The DOM observer is recreated after each response. Keep its retry budget
   // outside that effect, private to this shop/date, until an explicit refresh.
   const reloadBudget = useMemo(() => ({ attempts: 0, pending: false }), [activeTenantId, selectedDate, agendaPeriod, refreshVersion])
@@ -92,8 +90,8 @@ function ResolvedAgendaOperations({ onOpenPayment, agendaPeriod, refreshVersion 
   ), [appointments, selectedDate])
 
   useEffect(() => {
-    void load({ date: selectedDate })
-  }, [load, selectedDate, refreshVersion])
+    if (agendaPeriod === 'day') void load({ date: selectedDate })
+  }, [load, selectedDate, refreshVersion, agendaPeriod])
 
   const printAppointment = useCallback((appointment) => {
     const pet = appointment?.pets || {}
@@ -213,11 +211,6 @@ function ResolvedAgendaOperations({ onOpenPayment, agendaPeriod, refreshVersion 
     let reloadTimer = 0
     let disposed = false
     let dragMoveFrame = 0
-
-    const syncDate = () => {
-      const parsed = parseAgendaDate(pageRoot.querySelector('.page-sub')?.textContent || '')
-      if (parsed) setSelectedDate((current) => current === isoDate(parsed) ? current : isoDate(parsed))
-    }
 
     const isDailyAgenda = () => agendaPeriod === 'day'
 
@@ -419,7 +412,6 @@ function ResolvedAgendaOperations({ onOpenPayment, agendaPeriod, refreshVersion 
 
     const syncCards = () => {
       syncFrame = 0
-      syncDate()
       const daily = isDailyAgenda()
       if (!daily) {
         cleanupCards()
@@ -710,6 +702,7 @@ export default function AgendaResolvedPage({ setPage }) {
     }
   }, [activeTenantId])
   useEffect(() => { setPayment(null) }, [activeTenantId])
+  const [selectedDate, setSelectedDate] = useState(() => new Date())
   const [agendaPeriod, setAgendaPeriod] = useState('day')
   const [refreshVersion, setRefreshVersion] = useState(0)
 
@@ -717,12 +710,14 @@ export default function AgendaResolvedPage({ setPage }) {
     <>
       <AgendaPage
         setPage={setPage}
+        selectedDate={selectedDate}
+        onSelectDate={setSelectedDate}
         onOpenPayment={openPayment}
         agendaPeriod={agendaPeriod}
         onAgendaPeriodChange={setAgendaPeriod}
         onRefresh={() => setRefreshVersion((version) => version + 1)}
       />
-      <ResolvedAgendaOperations onOpenPayment={openPayment} agendaPeriod={agendaPeriod} refreshVersion={refreshVersion} />
+      <ResolvedAgendaOperations onOpenPayment={openPayment} selectedDate={isoDate(selectedDate)} agendaPeriod={agendaPeriod} refreshVersion={refreshVersion} />
       {payment && payment.tenantId === activeTenantId && (
         <AgendaPaymentDialog key={payment.tenantId + ":" + payment.appointment.id} appointment={payment.appointment} reconciled={payment.reconciled} tenantId={payment.tenantId} onClose={() => setPayment(null)} />
       )}

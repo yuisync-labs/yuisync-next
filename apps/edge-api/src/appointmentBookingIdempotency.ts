@@ -541,6 +541,8 @@ async function handleUpdate(
   const preserveCommercialSnapshot = !serviceChanged && !petChanged && existingItems.length > 0
   const nextPayload: Record<string, unknown> = {
     ...payload,
+    // Partial edits must not inherit an appointment note from the previous pet.
+    ...(petChanged && !('notes' in payload) ? { notes: null } : {}),
     pet_id: requestedPetId,
     service_items: serviceItems,
     service_group: text(serviceItems[0]?.group_type) || payload.service_group || existing.service_group,

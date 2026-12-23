@@ -61,9 +61,9 @@ export function useCatalogPlans() {
     }
   }, [activeTenantId, moduleId])
 
-  const loadSubscriptions = useCallback(async () => {
+  const loadSubscriptions = useCallback(async ({ cycleDates = false } = {}) => {
     if (!activeTenantId) return []
-    const rows = await loadSubscriptionsCommand({ tenantId: activeTenantId, moduleId })
+    const rows = await loadSubscriptionsCommand({ tenantId: activeTenantId, moduleId, cycleDates })
     return distinctSubscriptions(rows).map((subscription) => ({
       ...subscription,
       subscription_plans: subscription.subscription_plans

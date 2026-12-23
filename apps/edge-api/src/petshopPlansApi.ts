@@ -5,6 +5,7 @@ type Bindings = BetterAuthRuntimeBindings & { DB?: D1Database }
 type Scope = { tenantId: string; moduleId: string }
 type Json = Record<string, unknown>
 type UsageMap = Record<string, number>
+type AllocationUsage = { reserved: UsageMap; consumed: UsageMap; lastRecordedConsumption?: UsageMap }
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/
 const MODULE = /^[a-z0-9][a-z0-9_-]{0,63}$/
@@ -201,19 +202,43 @@ function subscriptionPayload(row: any, usage?: { base: UsageMap; reserved: Usage
   return payload
 }
 
-async function allocationUsage(bindings: Bindings, scope: Scope, subscriptionIds: string[]): Promise<Map<string, { reserved: UsageMap; consumed: UsageMap }>> {
-  const result = new Map<string, { reserved: UsageMap; consumed: UsageMap }>()
+// Only infer a completion date when every unit of the current cycle has a
+// dated consumption. Manual opening balances/backfills have no reliable day.
+function recordedCycleEnd(row: any, usage?: AllocationUsage): string | null {
+  if (row.status !== 'active' || !usage?.lastRecordedConsumption) return null
+  const services = parseArray(row.plan_services_json)
+  const base = numericObject(row.benefit_ledger_base_used_json)
+  let last = 0
+  for (const service of services) {
+    const key = planUsageKey(service), quota = planUsageLimit(service)
+    if (!key || !quota || base[key] || usage.reserved[key] || usage.consumed[key] !== quota
+        || !usage.lastRecordedConsumption[key]) return null
+    last = Math.max(last, usage.lastRecordedConsumption[key])
+  }
+  const date = new Date(last)
+  return last > 0 && Number.isFinite(date.getTime()) ? date.toISOString() : null
+}
+
+async function allocationUsage(bindings: Bindings, scope: Scope, subscriptionIds: string[], includeDates = false): Promise<Map<string, AllocationUsage>> {
+  const result = new Map<string, AllocationUsage>()
   if (!subscriptionIds.length) return result
   const placeholders = subscriptionIds.map((_, index) => `?${index + 3}`).join(',')
   const rows = await bindings.DB!.prepare(`
     SELECT subscription_id,benefit_key,state,COUNT(*) AS quantity
+      ${includeDates ? `,CASE WHEN state='consumed' AND COUNT(*)=COUNT(CASE
+        WHEN consumed_at_ms>0 AND operation_key NOT LIKE 'legacy-consumed:%'
+          AND operation_key NOT LIKE 'v29-repair:%' THEN 1 END)
+        THEN MAX(consumed_at_ms) END AS last_recorded_ms` : ''}
     FROM subscription_benefit_allocations
     WHERE tenant_id=?1 AND module_id=?2 AND subscription_id IN (${placeholders})
       AND state IN ('reserved','consumed')
     GROUP BY subscription_id,benefit_key,state
-  `).bind(scope.tenantId, scope.moduleId, ...subscriptionIds).all<{ subscription_id: string; benefit_key: string; state: 'reserved' | 'consumed'; quantity: number }>()
+  `).bind(scope.tenantId, scope.moduleId, ...subscriptionIds).all<{ subscription_id: string; benefit_key: string; state: 'reserved' | 'consumed'; quantity: number; last_recorded_ms?: number | null }>()
   for (const row of rows.results) {
-    const usage = result.get(row.subscription_id) || { reserved: {}, consumed: {} }
+    const usage: AllocationUsage = result.get(row.subscription_id) || { reserved: {}, consumed: {} }
+    if (row.state === 'consumed' && row.last_recorded_ms) {
+      (usage.lastRecordedConsumption ??= {})[row.benefit_key] = Number(row.last_recorded_ms)
+    }
     usage[row.state][row.benefit_key] = integer(row.quantity)
     result.set(row.subscription_id, usage)
   }
@@ -238,15 +263,19 @@ async function listSubscriptions(request: Request, bindings: Bindings): Promise<
   const scope = resolved.scope!
   const rows = await bindings.DB!.prepare(PETSHOP_SUBSCRIPTION_LIST_SQL)
     .bind(scope.tenantId, scope.moduleId).all<any>()
-  const usageBySubscription = await allocationUsage(bindings, scope, rows.results.map((row) => String(row.id)))
+  // Other consumers (especially Agenda) keep their lighter covering-index projection.
+  const includeDates = new URL(request.url).searchParams.get('cycle_dates') === '1'
+  const usageBySubscription = await allocationUsage(bindings, scope, rows.results.map((row) => String(row.id)), includeDates)
   return json({
     subscriptions: rows.results.map((row) => {
       const allocation = usageBySubscription.get(String(row.id)) || { reserved: {}, consumed: {} }
-      return subscriptionPayload(row, {
+      const payload = subscriptionPayload(row, {
         base: numericObject(row.benefit_ledger_base_used_json),
         reserved: allocation.reserved,
         consumed: allocation.consumed,
       })
+      if (includeDates) payload.cycle_completed_at = recordedCycleEnd(row, allocation)
+      return payload
     }),
   })
 }
