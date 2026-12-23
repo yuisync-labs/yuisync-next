@@ -5,6 +5,7 @@ export default defineConfig({
   testMatch: [
     '**/agenda-drag-semantic.spec.js',
     '**/agenda-appointment-panel.spec.js',
+    '**/agenda-inline-payment.spec.js',
   ],
   forbidOnly: Boolean(process.env.CI),
   retries: 0,

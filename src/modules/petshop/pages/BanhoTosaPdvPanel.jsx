@@ -1,20 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Banknote,
   Calendar,
-  CheckCircle2,
-  CreditCard,
-  PawPrint,
   RefreshCw,
   Scissors,
-  Smartphone,
   Wallet,
 } from 'lucide-react'
 
 import { useAuthCtx } from '../../../context/AuthContext'
 import { useModuleCtx } from '../../../context/ModuleContext'
 import { fmtCurrency, supabase } from '../../../lib/supabase'
-import { applyTenantFilter, runWithTenantFallback } from '../../../lib/tenant'
 import { listAppointmentsCommand } from '../lib/appointmentCommands'
 import { normalizeTransportOptions } from './agendaOperationalCore'
 import {
@@ -23,24 +17,55 @@ import {
   clearQueuedAppointmentCheckout,
   readQueuedAppointmentCheckout,
 } from './appointmentCheckoutFlow'
-import {
-  appointmentHasTransportBenefit,
-  appointmentServiceNames,
-  isGroomingAppointment,
-} from '../lib/appointmentPackageUi'
+import { isGroomingAppointment } from '../lib/appointmentPackageUi'
+import AppointmentFinanceCard, { mapAppointment } from './AppointmentFinanceCard'
+import { LOCAL_CHECKOUT_SPLIT_INVALID } from './appointmentPaymentRecovery'
 
-const PAYMENT_METHODS = [
-  { value: 'dinheiro', label: 'Dinheiro', icon: Banknote },
-  { value: 'debito', label: 'Debito', icon: CreditCard },
-  { value: 'credito', label: 'Credito', icon: CreditCard },
-  { value: 'pix', label: 'Pix', icon: Smartphone },
-]
+// Shared by the full Orders view and the scoped Agenda payment card. Keep the
+// compatibility surface in this existing PDV boundary; never load the full day for one card.
+export async function readAppointmentSales({ tenantId, moduleId, ids }) {
+  if (!tenantId) throw new Error('Selecione uma empresa antes de conferir o pagamento.')
+  if (!ids.length) return []
+  const query = supabase.from('sales')
+    .select('id,appointment_id,total_price,subtotal,discount,payment_method,status,created_at')
+    .eq('tenant_id', tenantId).eq('module_id', moduleId).eq('status', 'concluido')
+  const scoped = ids.length === 1 ? query.eq('appointment_id', ids[0]) : query.in('appointment_id', ids)
+  const response = await scoped.limit(ids.length)
+  if (response.error) throw response.error
+  return response.data || []
+}
 
-const PAYMENT_LABELS = Object.fromEntries([
-  ...PAYMENT_METHODS.map((item) => [item.value, item.label]),
-  ['multiplo', 'Pagamento dividido'],
-  ['pacote', 'Sem cobranca - pacote'],
-])
+export async function reconcileCheckoutAppointment(appointment) {
+  const result = await supabase.rpc('reconcile_petshop_completed_appointment_package', { p_appointment_id: appointment.id })
+  if (result.error) {
+    if (String(result.error.message || '').includes('reconcile_petshop_completed_appointment_package')) {
+      throw new Error('Aplique a migration 20260729172000_petshop_checkout_package_reconciliation.sql antes de usar o fechamento.')
+    }
+    throw result.error
+  }
+  return { ...appointment, ...result.data?.appointment, client: appointment.client }
+}
+
+export async function submitAppointmentPayment({ tenantId, moduleId, appointmentId, paymentMethod, splitEnabled, splits, totals, notes }) {
+  const paymentSplits = splitEnabled
+    ? splits.filter(item => Number(item.amount) > 0)
+      .map((item, index) => ({ method: item.method, amount: Number(item.amount), position: index + 1 }))
+    : []
+  if (splitEnabled && (!paymentSplits.length || paymentSplits.some(item => !Number.isFinite(item.amount))
+    || paymentSplits.reduce((sum, item) => sum + Math.round(item.amount * 100), 0) !== Math.round(totals.total * 100))) {
+    const error = new Error('Os pagamentos divididos precisam fechar exatamente o valor do atendimento.')
+    error.code = LOCAL_CHECKOUT_SPLIT_INVALID
+    throw error
+  }
+  const response = await supabase.rpc('checkout_petshop_appointment_transaction', {
+    p_payload: { tenant_id: tenantId, module_id: moduleId, appointment_id: appointmentId,
+      payment_method: paymentMethod, payment_splits: paymentSplits, transport_fee: totals.transport,
+      transport_catalog_fee: totals.catalogTransport, notes },
+  })
+  if (response.error) throw response.error
+  if (!response.data?.sale_id) throw new Error('O servidor não confirmou o pagamento. Confira o atendimento antes de tentar novamente.')
+  return response.data
+}
 
 function localDate() {
   const now = new Date()
@@ -52,189 +77,6 @@ function dateBounds(value) {
     start: new Date(`${value}T00:00:00`).toISOString(),
     end: new Date(`${value}T23:59:59.999`).toISOString(),
   }
-}
-
-function mapAppointment(row = {}) {
-  const client = row.clients || {}
-  const details = client.details || {}
-  const pet = row.pets || {}
-  return {
-    ...row,
-    client: {
-      id: client.id || row.client_id,
-      owner_name: pet.owner_name || client.name || 'Cliente',
-      phone: pet.phone || client.phone || '',
-      pet_name: pet.pet_name || details.pet_name || 'Pet',
-      breed: pet.breed || pet.species || details.breed || details.species || '',
-    },
-    clients: undefined,
-  }
-}
-
-function splitTotal(splits = []) {
-  return splits.reduce((sum, item) => sum + Math.max(0, Number(item.amount || 0)), 0)
-}
-
-function AppointmentFinanceCard({
-  appointment,
-  sale,
-  totals,
-  highlighted,
-  checkingOut,
-  active,
-  paymentMethod,
-  splitEnabled,
-  splits,
-  error,
-  onOpen,
-  onClose,
-  onPaymentMethod,
-  onSplitEnabled,
-  onSplitChange,
-  onCheckout,
-}) {
-  const names = appointmentServiceNames(appointment)
-  const completedAt = sale?.created_at || appointment.updated_at || appointment.scheduled_at
-  const zeroTotal = totals.total <= 0.005
-
-  return (
-    <article data-yuisync-appointment-checkout={appointment.id} className={`rounded-2xl border p-4 ${highlighted ? 'ring-2 ring-amber-400/60' : ''} ${sale || zeroTotal ? 'border-emerald-500/25 bg-emerald-500/[0.06]' : 'border-[var(--border)] bg-card'}`}>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="flex items-center gap-2 text-base font-black text-text">
-            <PawPrint size={16} className="text-amber-400" />
-            {appointment.client.pet_name}
-          </p>
-          <p className="mt-1 text-sm font-semibold text-text">Tutor: {appointment.client.owner_name}</p>
-          <p className="text-xs text-muted">{appointment.client.breed || appointment.client.phone || 'Cadastro sem detalhes adicionais'}</p>
-        </div>
-        {sale ? (
-          <span className="badge badge-green">Lancado no caixa</span>
-        ) : zeroTotal ? (
-          <span className="badge badge-blue">Coberto pelo pacote</span>
-        ) : (
-          <span className="badge badge-amber">Aguardando pagamento</span>
-        )}
-      </div>
-
-      <div className="mt-4 rounded-xl border border-[var(--border2)] bg-white/[0.03] p-3">
-        <p className="text-[10px] font-black uppercase tracking-widest text-muted">Servicos realizados</p>
-        <div className="mt-2 space-y-1">
-          {names.map((name) => <p key={name} className="text-sm font-semibold text-text">{name}</p>)}
-        </div>
-        {appointment.notes && (
-          <div className="mt-3 border-t border-[var(--border2)] pt-3">
-            <p className="text-[10px] font-black uppercase tracking-widest text-muted">Instrucoes para o profissional</p>
-            <p className="mt-1 whitespace-pre-wrap text-xs text-text">{appointment.notes}</p>
-          </div>
-        )}
-      </div>
-
-      <div className="mt-4 grid grid-cols-3 gap-2 text-sm">
-        <div className="rounded-xl bg-white/[0.04] p-3">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-muted">Catalogo</p>
-          <p className="mt-1 font-bold text-text">{fmtCurrency(totals.catalogTotal)}</p>
-        </div>
-        <div className="rounded-xl bg-white/[0.04] p-3">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-muted">Pacote/desconto</p>
-          <p className="mt-1 font-bold text-sky-400">-{fmtCurrency(totals.discount)}</p>
-        </div>
-        <div className="rounded-xl bg-emerald-500/10 p-3">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-muted">A receber</p>
-          <p className="mt-1 font-black text-emerald-400">{fmtCurrency(totals.total)}</p>
-        </div>
-      </div>
-
-      {sale ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-4 py-3 text-sm">
-          <div>
-            <p className="font-bold text-emerald-300">Pagamento conferido</p>
-            <p className="text-xs text-muted">{PAYMENT_LABELS[sale.payment_method] || sale.payment_method || 'Nao informado'} · {new Date(completedAt).toLocaleString('pt-BR')}</p>
-          </div>
-          <strong className="text-emerald-300">Venda #{String(sale.id || '').slice(0, 8)}</strong>
-        </div>
-      ) : zeroTotal ? (
-        <div className="mt-4 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-3 text-sm">
-          <p className="flex items-center gap-2 font-bold text-emerald-300"><CheckCircle2 size={15} /> Beneficio consumido pelo pacote</p>
-          <p className="mt-1 text-xs text-muted">Nenhuma cobranca adicional e nenhuma nova receita. O valor ja entrou no caixa na ativacao do pacote.</p>
-        </div>
-      ) : active ? (
-        <div className="mt-4 space-y-4 rounded-2xl border border-amber-500/25 bg-amber-500/[0.06] p-4">
-          <div>
-            <p className="text-[10px] font-black uppercase tracking-widest text-muted">Forma de pagamento</p>
-            <div className="mt-2 grid grid-cols-2 gap-2 md:grid-cols-4">
-              {PAYMENT_METHODS.map((method) => {
-                const Icon = method.icon
-                const selected = !splitEnabled && paymentMethod === method.value
-                return (
-                  <button
-                    key={method.value}
-                    type="button"
-                    onClick={() => onPaymentMethod(method.value)}
-                    className={`rounded-xl border px-3 py-3 text-left text-xs font-bold transition-colors ${selected ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300' : 'border-[var(--border2)] bg-white/[0.03] text-muted hover:text-text'}`}
-                  >
-                    <Icon size={15} className="mb-2" />
-                    {method.label}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-
-          <label className="flex items-center gap-2 text-xs font-bold text-text">
-            <input
-              type="checkbox"
-              checked={splitEnabled}
-              onChange={(event) => onSplitEnabled(event.target.checked)}
-            />
-            Dividir pagamento em duas formas
-          </label>
-
-          {splitEnabled && (
-            <div className="grid gap-3 md:grid-cols-2">
-              {splits.map((split, index) => (
-                <div key={index} className="grid grid-cols-[1fr_120px] gap-2">
-                  <select
-                    className="inp"
-                    value={split.method}
-                    onChange={(event) => onSplitChange(index, 'method', event.target.value)}
-                  >
-                    {PAYMENT_METHODS.map((method) => <option key={method.value} value={method.value}>{method.label}</option>)}
-                  </select>
-                  <input
-                    aria-label={`Valor da forma ${index + 1}`}
-                    className="inp"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={split.amount}
-                    onChange={(event) => onSplitChange(index, 'amount', event.target.value)}
-                    placeholder="0,00"
-                  />
-                </div>
-              ))}
-              <p className="text-xs text-muted md:col-span-2">
-                Informado: {fmtCurrency(splitTotal(splits))} · Necessario: {fmtCurrency(totals.total)}
-              </p>
-            </div>
-          )}
-
-          {error && <p className="text-sm text-red-400">{error}</p>}
-
-          <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={onClose} className="btn btn-secondary flex-1 justify-center">Cancelar</button>
-            <button type="button" disabled={checkingOut} onClick={onCheckout} className="btn btn-primary flex-1 justify-center">
-              <CheckCircle2 size={15} /> {checkingOut ? 'Lancando...' : 'Confirmar pagamento'}
-            </button>
-          </div>
-        </div>
-      ) : (
-        <button type="button" onClick={onOpen} className="btn btn-primary mt-4 w-full justify-center">
-          <Wallet size={15} /> Conferir pagamento e lancar no caixa
-        </button>
-      )}
-    </article>
-  )
 }
 
 export default function BanhoTosaPdvPanel({ setPage }) {
@@ -263,11 +105,6 @@ export default function BanhoTosaPdvPanel({ setPage }) {
   const currentView = useRef(viewKey)
   currentView.current = viewKey
   const transportOptions = useMemo(() => normalizeTransportOptions(storeSettings), [storeSettings])
-  const runScoped = useCallback(
-    (runner) => runWithTenantFallback(activeTenantId, runner),
-    [activeTenantId],
-  )
-
   const syncQueuedCheckout = useCallback(() => {
     const target = readQueuedAppointmentCheckout()
     if (!target?.appointment_id) return
@@ -303,35 +140,13 @@ export default function BanhoTosaPdvPanel({ setPage }) {
       const ids = appointmentRows.map((appointment) => appointment.id)
       let saleRows = []
       if (ids.length) {
-        const salesResponse = await runScoped(async (includeTenant) => {
-          let query = supabase
-            .from('sales')
-            .select('id,appointment_id,total_price,subtotal,discount,payment_method,status,created_at')
-            .eq('module_id', moduleId)
-            .eq('status', 'concluido')
-            .in('appointment_id', ids)
-            .limit(ids.length)
-          return applyTenantFilter(query, activeTenantId, includeTenant)
-        })
-        if (salesResponse.error) throw salesResponse.error
-        saleRows = salesResponse.data || []
+        saleRows = await readAppointmentSales({ tenantId: activeTenantId, moduleId, ids })
       }
 
       const soldAppointmentIds = new Set(saleRows.map((sale) => String(sale.appointment_id)))
       appointmentRows = await Promise.all(appointmentRows.map(async (appointment) => {
         if (soldAppointmentIds.has(String(appointment.id))) return appointment
-        const reconciliation = await supabase.rpc('reconcile_petshop_completed_appointment_package', {
-          p_appointment_id: appointment.id,
-        })
-        if (reconciliation.error) {
-          const message = String(reconciliation.error.message || '')
-          if (message.includes('reconcile_petshop_completed_appointment_package')) {
-            throw new Error('Aplique a migration 20260729172000_petshop_checkout_package_reconciliation.sql antes de usar o fechamento.')
-          }
-          throw reconciliation.error
-        }
-        const reconciled = reconciliation.data?.appointment
-        return reconciled ? { ...appointment, ...reconciled, client: appointment.client } : appointment
+        return reconcileCheckoutAppointment(appointment)
       }))
 
       if (sequence !== loadSequence.current) return
@@ -346,7 +161,7 @@ export default function BanhoTosaPdvPanel({ setPage }) {
     } finally {
       if (sequence === loadSequence.current) setLoading(false)
     }
-  }, [activeTenantId, date, moduleId, runScoped, viewKey])
+  }, [activeTenantId, date, moduleId, viewKey])
 
   useEffect(() => { void reload(); return () => { loadSequence.current += 1 } }, [reload])
 
@@ -381,30 +196,10 @@ export default function BanhoTosaPdvPanel({ setPage }) {
     setCheckingOut(true)
     setCheckoutError('')
     try {
-      const paymentSplits = splitEnabled
-        ? splits
-          .filter((item) => Number(item.amount || 0) > 0)
-          .map((item, index) => ({ method: item.method, amount: Number(item.amount), position: index + 1 }))
-        : []
-
-      if (splitEnabled && Math.abs(splitTotal(paymentSplits) - totals.total) > 0.01) {
-        throw new Error('Os pagamentos divididos precisam fechar exatamente o valor do atendimento.')
-      }
-
-      const response = await supabase.rpc('checkout_petshop_appointment_transaction', {
-        p_payload: {
-          tenant_id: activeTenantId,
-          module_id: moduleId,
-          appointment_id: appointment.id,
-          payment_method: paymentMethod,
-          payment_splits: paymentSplits,
-          transport_fee: totals.transport,
-          transport_catalog_fee: totals.catalogTransport,
-          notes: 'Fechamento confirmado em Ordens / Banho & Tosa',
-        },
+      await submitAppointmentPayment({
+        tenantId: activeTenantId, moduleId, appointmentId: appointment.id, paymentMethod,
+        splitEnabled, splits, totals, notes: 'Fechamento confirmado em Ordens / Banho & Tosa',
       })
-      if (response.error) throw response.error
-      if (!response.data?.sale_id) throw new Error('O servidor não confirmou o pagamento. Atualize a lista antes de tentar novamente.')
 
       setActiveId(null)
       setFocusedId(null)

@@ -4,7 +4,7 @@ import { DateTime } from 'luxon'
 import { useAuthCtx } from '../../../context/AuthContext'
 import { useModuleCtx } from '../../../context/ModuleContext'
 import { todayISO } from '../../../lib/supabase'
-import { normalizeCatalogPlanServices } from '../lib/catalogPlanServices'
+import { distinctSubscriptions, normalizeCatalogPlanServices } from '../lib/catalogPlanServices'
 import {
   loadPlansCommand,
   loadSubscriptionsCommand,
@@ -64,7 +64,7 @@ export function useCatalogPlans() {
   const loadSubscriptions = useCallback(async () => {
     if (!activeTenantId) return []
     const rows = await loadSubscriptionsCommand({ tenantId: activeTenantId, moduleId })
-    return (rows || []).map((subscription) => ({
+    return distinctSubscriptions(rows).map((subscription) => ({
       ...subscription,
       subscription_plans: subscription.subscription_plans
         ? {

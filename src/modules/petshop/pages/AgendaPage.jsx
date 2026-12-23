@@ -17,15 +17,14 @@ import { useCatalogPlans } from '../hooks/useCatalogPlans'
 import {
   activeSubscriptionsForClient,
   buildCombinedCatalogUsageSummary,
+  packageRoundTripCodes,
 } from '../lib/catalogPlanServices'
 import { groupPetsByTutor } from '../../../shared/lib/petTutorGroups'
 import { serviceIcon } from '../lib/petshopTeam'
 import {
   normalizeDeliveryStaff,
   normalizeOperationalStaff,
-  normalizeServiceDurations,
   PETSHOP_DELIVERY_STAFF_TEMPLATE_KEY,
-  resolvePetshopServiceDuration,
 } from '../../../../shared/petshopOperations'
 import './AgendaPage.css'
 import { agendaStaffColumns } from './agendaStaffColumns'
@@ -35,6 +34,8 @@ import {
   appointmentServiceLabel,
   appointmentServiceEligibility,
   calculateAppointmentServiceTotals,
+  catalogAppointmentDuration,
+  isLegacyGenericBathSeed,
   classifyAppointmentServiceGroup,
   serviceOptionsForAppointmentGroup,
 } from '../lib/appointmentServices'
@@ -48,7 +49,7 @@ import {
   layoutAgendaOverlapClusters,
 } from '../lib/appointmentOperational'
 import { normalizeTransportOptions } from './agendaOperationalCore'
-import { appointmentCheckoutTotals, appointmentNeedsPayment, queueAppointmentCheckout } from './appointmentCheckoutFlow'
+import { appointmentCheckoutTotals, appointmentNeedsPayment } from './appointmentCheckoutFlow'
 import { AgendaBillingLabel } from '../components/AgendaBillingLabel'
 import { AgendaStaffControls } from '../components/AgendaStaffControls'
 import { appointmentPackagePresentation } from '../lib/appointmentBillingPresentation'
@@ -62,7 +63,7 @@ const asAgendaServices = (services = []) =>
     value: service.code || service.value,
     label: String(service.name || service.label || service.code || 'Servico').trim(),
     price: Number(service.default_price ?? service.price ?? 0),
-    duration: Number(service.default_duration_min ?? service.duration ?? 60),
+    duration: catalogAppointmentDuration(service),
     icon: serviceIcon(service),
     group_type: classifyAppointmentServiceGroup(service),
     active: service.active !== false,
@@ -377,7 +378,7 @@ function ReceiptModal({ appt, onClose, serviceLabel, staffById = new Map() }) {
 }
 
 // ── Modal de Agendamento ──────────────────────────────────────────────────────
-export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefreshSubscriptions, onManagePets, pets, services = SERVICES, subscriptions = [], staff = [], deliveryStaff = [], transportOptions = [], serviceDurations, onSearchClients, appointments = [], slotCapacity = MANUAL_SLOT_CAPACITY }) {
+export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onReceipt, onRefreshSubscriptions, onManagePets, pets, services = SERVICES, subscriptions = [], staff = [], deliveryStaff = [], transportOptions = [], onSearchClients, appointments = [], slotCapacity = MANUAL_SLOT_CAPACITY }) {
   const isEdit = !!appt?.id
   const now = new Date()
   const defaultDate = appt?.date || isoDate(now)
@@ -420,6 +421,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
     notes: isEdit ? appt.notes || '' : '',
     responsible_staff_key: appt.responsible_staff_key || '',
     delivery_staff_key: isEdit ? appt.delivery_staff_key || appt.motodog?.staff_key || '' : '',
+    transport_choice: isEdit ? 'manual' : 'unset',
     transport_mode: isEdit ? appt.motodog?.mode || 'cliente_leva' : 'cliente_leva',
     transport_address: isEdit ? appt.motodog?.address || '' : '',
     transport_neighborhood: isEdit ? appt.motodog?.neighborhood || '' : '',
@@ -434,7 +436,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
   const [pendingTutorPets, setPendingTutorPets] = useState([])
   const [serviceSearch, setServiceSearch] = useState('')
   const [servicePickerOpen, setServicePickerOpen] = useState(false)
-  const [durationOverride, setDurationOverride] = useState(() => isEdit && appt?.duration_min ? String(appt.duration_min) : '')
+  const [durationOverride, setDurationOverride] = useState('')
   const clientPickerRef = useRef(null)
   const clientSearchRef = useRef(null)
   const servicePickerRef = useRef(null)
@@ -457,6 +459,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
     () => buildCombinedCatalogUsageSummary(activeSubscriptions, services),
     [activeSubscriptions, services],
   )
+  const availablePackageUsage = packageUsage.filter((item) => item.remaining > 0)
   const packageServiceEntries = useMemo(() => packageUsage.filter((item) => (
     item.service_kind === 'catalog'
     && item.catalog_service
@@ -471,6 +474,8 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
     () => packageUsage.find((item) => item.service_kind === 'transport' || item.service_type === 'motodog') || null,
     [packageUsage],
   )
+  const roundTripCodes = useMemo(() => packageRoundTripCodes(activeSubscriptions), [activeSubscriptions])
+  const roundTripTariff = transportOptions.find((option) => option.id === 'buscar_e_levar' && option.active !== false)?.fee
   const packageNames = useMemo(() => [...new Set(activeSubscriptions
     .map((subscription) => subscription.subscription_plans?.name)
     .filter(Boolean))], [activeSubscriptions])
@@ -482,26 +487,18 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
     const packageAdjustedPrice = totals.services.reduce((sum, service) => (
       sum + (packageServiceCodes.has(String(service.value)) ? 0 : Number(service.price || 0))
     ), 0)
-    if (serviceGroup !== 'banho_tosa') return { ...totals, price: packageAdjustedPrice }
-    const durations = normalizeServiceDurations(serviceDurations)
-    const weightKg = selectedClient?.weight_kg ?? appt?.pets?.weight_kg ?? null
-    return {
-      ...totals,
-      price: packageAdjustedPrice,
-      duration: totals.services.reduce((sum, service) => sum + resolvePetshopServiceDuration({
-        service,
-        weightKg,
-        durations,
-        fallbackMin: service.duration || 60,
-      }), 0),
-    }
-  }, [form.service_codes, serviceOptions, serviceGroup, serviceDurations, selectedClient?.weight_kg, appt?.pets?.weight_kg, packageServiceCodes])
-  const effectiveDuration = Math.max(10, Number(durationOverride || serviceTotals.duration || 0))
+    return { ...totals, price: packageAdjustedPrice }
+  }, [form.service_codes, serviceOptions, packageServiceCodes])
+  // Note-only edits keep the booked interval, even if the catalog changed.
+  const sameBookedServices = isEdit && existingCodes.length === form.service_codes.length
+    && existingCodes.every((code) => form.service_codes.includes(code))
+  const displayedTotal = durationOverride || (sameBookedServices && appt.duration_min) || serviceTotals.duration || ''
+  const effectiveDuration = Math.max(10, Number(displayedTotal))
   const availableServiceOptions = useMemo(() => {
     const query = safeLower(serviceSearch)
     const selectedCodes = new Set(form.service_codes.map(String))
     return serviceOptions
-      .filter((service) => !selectedCodes.has(String(service.value)))
+      .filter((service) => !selectedCodes.has(String(service.value)) && !isLegacyGenericBathSeed(service))
       .filter((service) => !query || safeLower([service.label, service.value].filter(Boolean).join(' ')).includes(query))
       .sort((left, right) => {
         const packagePriority = Number(packageServiceCodes.has(String(right.value))) - Number(packageServiceCodes.has(String(left.value)))
@@ -590,14 +587,18 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
   }
 
   const selectClient = (pet) => {
-    setForm((current) => ({
-      ...current,
-      pet_id: pet.id,
-      pet_search: '',
-      ...(isMotodogTransportMode(current.transport_mode)
-        ? fillMotodogFromClient(current, pet, { overwrite: true })
-        : {}),
-    }))
+    setForm((current) => {
+      const next = { ...current, pet_id: pet.id, pet_search: '' }
+      if (current.pet_id === pet.id) return next
+      if (isEdit) return isMotodogTransportMode(current.transport_mode)
+        ? { ...next, ...fillMotodogFromClient(current, pet, { overwrite: true }) }
+        : next
+      const eligible = packageRoundTripCodes(activeSubscriptionsForClient(subscriptions, pet.id))
+      return withPackageTransport({
+        ...next, transport_choice: 'unset', transport_mode: 'cliente_leva', delivery_staff_key: '',
+        ...motodogDefaultsFromClient({}),
+      }, current.service_codes, eligible, pet)
+    })
     setSelectedClient(pet)
     setPendingTutorPets([])
     setErr('')
@@ -619,13 +620,22 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
     requestAnimationFrame(() => serviceSearchRef.current?.focus())
   }
 
+  // Derive an editable default only while the selected service is covered by
+  // a package with a remaining round trip. Never turn an ordinary booking
+  // into a paid ride or overwrite the operator's explicit choice.
+  function withPackageTransport(current, codes, eligible = roundTripCodes, pet = selectedPet) {
+    const next = { ...current, service_codes: codes }
+    if (isEdit || current.transport_choice === 'manual') return next
+    if (codes.some((code) => eligible.has(code))) {
+      return { ...next, transport_mode: 'buscar_e_levar', transport_choice: 'package',
+        ...fillMotodogFromClient(current, pet || {}) }
+    }
+    if (current.transport_choice !== 'package') return next
+    return { ...next, transport_mode: 'cliente_leva', transport_choice: 'unset', delivery_staff_key: '' }
+  }
+
   const addService = (serviceCode) => {
-    setForm((current) => ({
-      ...current,
-      service_codes: current.service_codes.includes(serviceCode)
-        ? current.service_codes
-        : [...current.service_codes, serviceCode],
-    }))
+    setForm((current) => withPackageTransport(current, [...new Set([...current.service_codes, serviceCode])]))
     setServiceSearch('')
     setServicePickerOpen(false)
     setErr('')
@@ -634,24 +644,19 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
   const addPackageServices = () => {
     const codes = packageServiceEntries.map((item) => String(item.service_code || item.service_type)).filter(Boolean)
     if (!codes.length) return setErr('O pacote ativo não possui serviço disponível nesta aba.')
-    setForm((current) => ({
-      ...current,
-      service_codes: [...new Set([...current.service_codes, ...codes])],
-    }))
+    setForm((current) => withPackageTransport(current, [...new Set([...current.service_codes, ...codes])]))
     setServiceSearch('')
     setServicePickerOpen(false)
     setErr('')
   }
 
   const removeService = (serviceCode) => {
-    setForm((current) => ({
-      ...current,
-      service_codes: current.service_codes.filter((code) => code !== serviceCode),
-    }))
+    setForm((current) => withPackageTransport(current, current.service_codes.filter((code) => code !== serviceCode)))
     setErr('')
   }
 
   async function handleSubmit() {
+    if (form.transport_choice === 'package') return setErr('Confirme a tarifa do MotoDog sugerido ou escolha Cliente traz e busca.')
     if (!form.pet_id) return setErr('Selecione um cliente/pet')
     if (!form.service_codes.length) return setErr('Selecione pelo menos um servico')
     if (!form.date) return setErr('Informe a data')
@@ -662,6 +667,8 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
 
     const candidateStart = new Date(`${form.date}T${form.time}:00`)
     if (Number.isNaN(candidateStart.getTime())) return setErr('Horario invalido')
+    const completing = form.status === 'concluido' && appt?.status !== 'concluido'
+    if (completing && !window.confirm('O serviço, valores e cliente/pet estão preenchidos corretamente?')) return
     setSaving(true)
     setErr('')
     try {
@@ -688,9 +695,9 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
         transport_reference: isMotodogTransportMode(form.transport_mode) ? form.transport_reference || null : null,
         source: 'manual',
       }
-      if (isEdit) await onUpdate(appt.id, payload)
-      else await onCreate(payload)
+      const saved = isEdit ? await onUpdate(appt.id, payload) : await onCreate(payload)
       onClose()
+      if (completing && saved?.status === 'concluido') onCompleted?.(saved, { reconciled: isEdit })
       if (onRefreshSubscriptions) {
         void Promise.resolve().then(() => onRefreshSubscriptions()).catch((refreshError) => {
           console.warn('Falha ao atualizar os pacotes apos salvar o agendamento:', refreshError)
@@ -826,7 +833,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
 
             <div ref={servicePickerRef}>
               <label className="inp-label">{serviceGroupLabel}</label>
-              {serviceGroup === 'banho_tosa' && activeSubscriptions.length > 0 && (
+              {serviceGroup === 'banho_tosa' && availablePackageUsage.length > 0 && (
                 <section data-yuisync-native-package-panel className="mb-3 rounded-2xl border border-emerald-400/35 bg-emerald-500/10 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -840,14 +847,14 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
                     <span className="badge badge-green">Agenda nativa v1</span>
                   </div>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    {packageUsage.map((item) => (
-                      <span key={item.service_type} className={`badge ${Number(item.remaining || 0) > 0 ? 'badge-blue' : 'badge-gray'}`}>
-                        {item.label}: {item.remaining}/{item.total} disponíveis
+                    {availablePackageUsage.map((item) => (
+                      <span key={item.service_type} className="badge badge-blue">
+                        {item.label}: {item.remaining}/{item.total} disponíveis{item.reserved > 0 ? ` · ${item.reserved} reservado(s)` : ''}
                       </span>
                     ))}
                   </div>
                   {packageTransport && Number(packageTransport.remaining || 0) > 0 && (
-                    <p className="mt-2 text-xs font-semibold text-sky-300">MotoDog disponível: {packageTransport.remaining}/{packageTransport.total}. O transporte só é consumido quando selecionado abaixo.</p>
+                    <p className="mt-2 text-xs font-semibold text-sky-300">MotoDog disponível: {packageTransport.remaining}/{packageTransport.total}. Confira a seleção em Transporte do pet antes de salvar.</p>
                   )}
                   {packageServiceEntries.length > 0 ? (
                     <>
@@ -936,7 +943,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
                               <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-400"><Icon size={14}/></span>
                               <span className="min-w-0 flex-1">
                                 <span className="block truncate text-sm font-bold text-text">{service.label}</span>
-                                <span className={`block text-xs ${coveredByPackage ? 'font-semibold text-emerald-300' : 'text-muted'}`}>{coveredByPackage ? 'Pacote · R$ 0,00' : fmtCurrency(service.price)} · {service.duration || 60} min</span>
+                                <span className={`block text-xs ${coveredByPackage ? 'font-semibold text-emerald-300' : 'text-muted'}`}>{coveredByPackage ? 'Pacote · R$ 0,00' : fmtCurrency(service.price)} · {catalogAppointmentDuration(service)} min</span>
                                 {!eligibility.eligible && <span className="block text-xs text-amber-400">{eligibility.reason}</span>}
                               </span>
                               {coveredByPackage ? <span className="badge badge-green">Pacote</span> : <Plus size={15} className="flex-shrink-0 text-amber-400"/>}
@@ -958,12 +965,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
                     <div className="divide-y divide-[var(--border2)] overflow-hidden rounded-xl border border-[var(--border2)] bg-white/[0.03]">
                       {serviceTotals.services.map((service) => {
                         const Icon = service.icon || PawPrint
-                        const displayedDuration = resolvePetshopServiceDuration({
-                          service,
-                          weightKg: selectedClient?.weight_kg ?? appt?.pets?.weight_kg ?? null,
-                          durations: serviceDurations,
-                          fallbackMin: service.duration || 60,
-                        })
+                        const displayedDuration = catalogAppointmentDuration(service)
                         return (
                           <div key={service.value} className="flex items-center gap-3 px-3 py-2.5">
                             <Icon size={14} className="flex-shrink-0 text-amber-400"/>
@@ -1028,11 +1030,11 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
                   className="inp mt-2"
                   type="number"
                   min="10"
-                  step="10"
-                  value={durationOverride || serviceTotals.duration || ''}
+                  step="1"
+                  value={displayedTotal}
                   onChange={(event) => setDurationOverride(event.target.value)}
                 />
-                <p className="mt-1 text-[10px] text-muted">Pre-setada pelo porte e tipo de servico. Pode ser alterada para este agendamento.</p>
+                <p className="mt-1 text-[10px] text-muted">Duração do catálogo de Serviços. Você pode ajustá-la só para este agendamento.</p>
               </div>
               <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-4 py-3">
                 <span className="block text-[11px] font-bold uppercase tracking-wider text-muted">Valor total</span>
@@ -1051,6 +1053,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
                     const mode = event.target.value
                     setForm((current) => ({
                       ...current,
+                      transport_choice: 'manual',
                       transport_mode: mode,
                       delivery_staff_key: isMotodogTransportMode(mode) ? current.delivery_staff_key : '',
                       ...(isMotodogTransportMode(mode) && selectedPet
@@ -1066,6 +1069,18 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onReceipt, onRefr
                   <option value="somente_levar">MotoDog - somente levar</option>
                 </select>
               </div>
+
+              {form.transport_choice === 'package' && (
+                <div className="rounded-lg border border-amber-500/30 p-3 text-sm">
+                  <p>MotoDog sugerido pelo pacote. O abatimento não está confirmado.
+                    {Number.isFinite(roundTripTariff) ? ` Tarifa cadastrada: ${fmtCurrency(roundTripTariff)}.` : ' Confira a tarifa da loja.'}
+                  </p>
+                  <button type="button" className="btn btn-secondary btn-sm mt-2"
+                    onClick={() => { set('transport_choice', 'manual'); setErr('') }}>Usar MotoDog com a tarifa da loja</button>
+                  <button type="button" className="btn btn-ghost btn-sm mt-2"
+                    onClick={() => { setForm((current) => ({ ...current, transport_choice: 'manual', transport_mode: 'cliente_leva', delivery_staff_key: '' })); setErr('') }}>Cliente traz e busca</button>
+                </div>
+              )}
 
               {isMotodogTransportMode(form.transport_mode) && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3"><div className="md:col-span-2"><label className="inp-label">Motoboy responsavel</label><select className="inp" value={form.delivery_staff_key} onChange={(event) => set('delivery_staff_key', event.target.value)}><option value="">Definir depois</option>{deliveryStaffOptions.map((person) => <option key={person.key} value={person.key}>{person.name}</option>)}</select>{deliveryStaffOptions.length === 0 && <p className="mt-1 text-xs text-amber-400">Cadastre o motoboy em Configuracoes &gt; Geral.</p>}</div>
@@ -1564,7 +1579,7 @@ export function AgendaTimelineView({
   )
 }
 
-export default function AgendaPage({ setPage, agendaPeriod: controlledAgendaPeriod, onAgendaPeriodChange, onRefresh }) {
+export default function AgendaPage({ setPage, onOpenPayment, agendaPeriod: controlledAgendaPeriod, onAgendaPeriodChange, onRefresh }) {
   const { appointments, loading, load, create, update, updateStatus, remove, serviceLabel: legacyServiceLabel, statusBadge } =
     useAppointments()
   const { clients: pets, load: loadPets, search: searchPets } = useClients({ syncPetshopDirectory: true })
@@ -1593,15 +1608,14 @@ export default function AgendaPage({ setPage, agendaPeriod: controlledAgendaPeri
   const staffById = useMemo(() => new Map((staff || []).map((person) => [person.key, person])), [staff])
   const transportOptions = useMemo(() => normalizeTransportOptions(storeSettings), [storeSettings])
   const needsPayment = (appointment) => appointmentNeedsPayment(appointment, transportOptions)
-  const handleCompletedAction = (appointment) => {
+  const handleCompletedAction = (appointment, options) => {
     if (!appointment) return
     const totals = appointmentCheckoutTotals(appointment, transportOptions)
     if (totals.total <= 0.005) {
       setReceipt(appointment)
       return
     }
-    queueAppointmentCheckout(appointment)
-    setPage?.('ordens')
+    onOpenPayment?.(appointment, options)
   }
   const serviceLabel = (value) => {
     if (value && typeof value === 'object') return appointmentServiceLabel(value, agendaServices)
@@ -1674,7 +1688,7 @@ export default function AgendaPage({ setPage, agendaPeriod: controlledAgendaPeri
   }
   const handleStatusChange = async (appointmentId, status) => {
     const updated = await updateStatus(appointmentId, status)
-    if (status === 'concluido' && updated) handleCompletedAction(updated)
+    if (status === 'concluido' && updated) handleCompletedAction(updated, { reconciled: true })
     return updated
   }
 
@@ -1963,13 +1977,13 @@ export default function AgendaPage({ setPage, agendaPeriod: controlledAgendaPeri
           staff={staff}
           deliveryStaff={deliveryStaff}
           transportOptions={transportOptions}
-          serviceDurations={storeSettings?.petshop_service_durations}
           onSearchClients={searchPets}
           appointments={appointments}
           slotCapacity={MANUAL_SLOT_CAPACITY}
           onClose={() => setModal(null)}
           onCreate={create}
           onUpdate={update}
+          onCompleted={handleCompletedAction}
           onRefreshSubscriptions={() => loadSubscriptions().then((items) => setSubscriptions(items || []))}
           onManagePets={() => { setModal(null); setPage?.('pets') }}
           onReceipt={setReceipt}

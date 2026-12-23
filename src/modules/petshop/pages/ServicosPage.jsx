@@ -19,6 +19,7 @@ import {
 import { fmtCurrency } from '../../../lib/supabase'
 import { usePetshopAdvanced } from '../hooks/usePetshopAdvanced'
 import {
+  catalogAppointmentDuration,
   defaultServiceCommissionRate,
   serviceSpeciesLabel,
   serviceSpeciesTarget,
@@ -59,7 +60,7 @@ function ServiceModal({ service, initialGroup, onClose, onSave }) {
         ...emptyService(service.group_type),
         ...service,
         default_price: String(service.default_price ?? ''),
-        default_duration_min: String(service.default_duration_min ?? 60),
+        default_duration_min: String(catalogAppointmentDuration(service)),
         commission_rate: String(service.commission_rate ?? defaultServiceCommissionRate(service)),
         min_weight_kg: optionalWeightValue(service.min_weight_kg),
         max_weight_kg: optionalWeightValue(service.max_weight_kg),
@@ -69,12 +70,14 @@ function ServiceModal({ service, initialGroup, onClose, onSave }) {
     : emptyService(initialGroup))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [durationTouched, setDurationTouched] = useState(Boolean(service))
   const [commissionTouched, setCommissionTouched] = useState(Boolean(service))
 
   const set = (key, value) => setForm((current) => ({ ...current, [key]: value }))
   const setName = (value) => setForm((current) => ({
     ...current,
     name: value,
+    default_duration_min: durationTouched ? current.default_duration_min : String(catalogAppointmentDuration({ name: value })),
     commission_rate: commissionTouched
       ? current.commission_rate
       : String(defaultServiceCommissionRate({ ...current, name: value })),
@@ -93,7 +96,7 @@ function ServiceModal({ service, initialGroup, onClose, onSave }) {
 
     if (!name) return setError('Informe o nome do serviço.')
     if (!Number.isFinite(price) || price < 0) return setError('Informe um valor válido.')
-    if (!Number.isFinite(duration) || duration < 15) return setError('A duração mínima é de 15 minutos.')
+    if (!Number.isInteger(duration) || duration < 15 || duration > 1440) return setError('Informe uma duração entre 15 e 1440 minutos inteiros.')
     if (!Number.isFinite(commission) || commission < 0 || commission > 100) return setError('Informe uma comissão entre 0% e 100%.')
     if (minWeight !== null && (!Number.isFinite(minWeight) || minWeight < 0)) return setError('Informe um peso mínimo válido.')
     if (maxWeight !== null && (!Number.isFinite(maxWeight) || maxWeight < 0)) return setError('Informe um peso máximo válido.')
@@ -146,7 +149,7 @@ function ServiceModal({ service, initialGroup, onClose, onSave }) {
             <h2 className="font-display text-xl font-bold text-text">{service ? 'Editar serviço' : 'Novo serviço'}</h2>
             <p className="mt-1 text-sm text-muted">
               {productManaged
-                ? 'Nome, valor e duração continuam controlados pelo Estoque. Espécie, peso e comissão são regras operacionais deste serviço.'
+                ? 'Nome e valor vêm do Estoque. A duração, a espécie, o peso e a comissão são configurados aqui.'
                 : 'O item será salvo no catálogo operacional e usado pela Agenda como fonte de verdade.'}
             </p>
           </div>
@@ -190,7 +193,7 @@ function ServiceModal({ service, initialGroup, onClose, onSave }) {
             </div>
             <div>
               <label className="inp-label">Duração (min)</label>
-              <input disabled={productManaged} className="inp disabled:cursor-not-allowed disabled:opacity-60" type="number" min="15" step="5" value={form.default_duration_min} onChange={(event) => set('default_duration_min', event.target.value)}/>
+              <input aria-label="Duração do serviço em minutos" className="inp" type="number" min="15" max="1440" step="1" value={form.default_duration_min} onChange={(event) => { setDurationTouched(true); set('default_duration_min', event.target.value) }}/>
             </div>
             <div>
               <label className="inp-label">Comissão (%)</label>

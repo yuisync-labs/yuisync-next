@@ -114,12 +114,38 @@ export function buildCatalogUsageSummary(subscription = {}, catalogServices = []
   })
 }
 
+// Availability is not the lifecycle: fully reserved visits are still active.
+export function subscriptionIsCompleted(subscription = {}) {
+  if (subscription.status !== 'active') return false
+  const usage = buildCatalogUsageSummary(subscription)
+  return usage.length > 0 && usage.every((item) => item.total > 0 && item.used >= item.total && item.reserved === 0)
+}
+
+export function effectiveSubscriptionStatus(subscription = {}) {
+  return subscriptionIsCompleted(subscription) ? 'completed' : subscription.status
+}
+
+// Only repeated identifiers represent the same purchase. Distinct IDs must
+// remain visible even when name, dates and quantities happen to be identical.
+export function distinctSubscriptions(subscriptions = []) {
+  const seen = new Set()
+  return (Array.isArray(subscriptions) ? subscriptions : []).filter((subscription) => {
+    if (!subscription) return false
+    if (!subscription.id) return true
+    if (seen.has(subscription.id)) return false
+    seen.add(subscription.id)
+    return true
+  })
+}
+
 export function activeSubscriptionsForClient(subscriptions = [], clientId = '') {
   if (!clientId) return []
   const value = String(clientId)
-  return (Array.isArray(subscriptions) ? subscriptions : [])
-    .filter((subscription) => String(subscription.client_id || subscription.client?.id || '') === value)
-    .filter((subscription) => subscription.status === 'active' && subscription.subscription_plans?.active !== false)
+  return distinctSubscriptions(subscriptions)
+    // Current rows have a pet and a separate owner. Only fall back to the
+    // historic exact identity when the row has no explicit pet attribution.
+    .filter((subscription) => String(subscription.pet_id || subscription.client_id || subscription.client?.id || '') === value)
+    .filter((subscription) => effectiveSubscriptionStatus(subscription) === 'active' && subscription.subscription_plans?.active !== false)
     .sort((left, right) => {
       const leftBilling = new Date(left.next_billing_date || '9999-12-31').getTime()
       const rightBilling = new Date(right.next_billing_date || '9999-12-31').getTime()
@@ -128,6 +154,20 @@ export function activeSubscriptionsForClient(subscriptions = [], clientId = '') 
       const rightStart = new Date(right.started_at || 0).getTime()
       return leftStart - rightStart
     })
+}
+
+// Only pair transport with services from the same available package, not a
+// separate package belonging to the tutor or another fully reserved cycle.
+export function packageRoundTripCodes(subscriptions = []) {
+  const codes = new Set()
+  for (const subscription of subscriptions) {
+    const usage = buildCatalogUsageSummary(subscription)
+    if (!usage.some((item) => item.service_kind === 'transport' && item.transport_mode === 'buscar_e_levar' && item.remaining > 0)) continue
+    for (const item of usage) {
+      if (item.service_kind === 'catalog' && item.remaining > 0) codes.add(String(item.service_code || item.service_type))
+    }
+  }
+  return codes
 }
 
 export function buildCombinedCatalogUsageSummary(subscriptions = [], catalogServices = []) {
@@ -163,10 +203,7 @@ export function buildCombinedCatalogUsageSummary(subscriptions = [], catalogServ
 }
 
 export function activeSubscriptionForClient(subscriptions = [], clientId = '') {
-  if (!clientId) return null
-  return (Array.isArray(subscriptions) ? subscriptions : [])
-    .filter((subscription) => String(subscription.client_id || subscription.client?.id || '') === String(clientId))
-    .filter((subscription) => subscription.status === 'active' && subscription.subscription_plans?.active !== false)
+  return activeSubscriptionsForClient(subscriptions, clientId)
     .sort((left, right) => new Date(right.started_at || 0) - new Date(left.started_at || 0))[0] || null
 }
 

@@ -40,6 +40,8 @@ import {
 import { usePetshopAdvanced, BILLING_CYCLES } from '../hooks/usePetshopAdvanced'
 import {
   MOTODOG_PLAN_SERVICE,
+  effectiveSubscriptionStatus,
+  subscriptionIsCompleted,
   catalogServiceMap,
   isRealCatalogPlanService,
   normalizeCatalogPlanServices,
@@ -96,20 +98,6 @@ function clientMatches(client, query) {
   if (!terms.length) return true
   const haystack = clientSearchText(client)
   return terms.every((term) => haystack.includes(term))
-}
-
-function subscriptionIsCompleted(subscription = {}) {
-  if (subscription.status !== 'active') return false
-  const usage = buildEditableUsage(subscription)
-  return usage.length > 0 && usage.every((item) => (
-    item.total > 0
-    && item.used >= item.total
-    && item.reserved === 0
-  ))
-}
-
-function effectiveSubscriptionStatus(subscription = {}) {
-  return subscriptionIsCompleted(subscription) ? 'completed' : subscription.status
 }
 
 function statusMeta(status) {

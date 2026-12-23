@@ -80,14 +80,16 @@ test('modal nativo mostra pacote prioritario e todos os servicos reais', async (
 })
 
 test('ordens possui aba Banho & Tosa e fechamento transacional idempotente', async () => {
-  const orders = await read('src/modules/petshop/pages/OrdensBanhoTosaIntegratedPage.jsx')
+  const orders = await read('src/modules/petshop/pages/OrdensEntregaPage.jsx')
   const panel = await read('src/modules/petshop/pages/BanhoTosaPdvPanel.jsx')
   const migration = await read('supabase/migrations/20260729093000_petshop_appointment_pdv_checkout.sql')
 
   assert.match(orders, /Banho & Tosa/)
   assert.match(panel, /checkout_petshop_appointment_transaction/)
-  assert.match(panel, /Conferir pagamento e lancar no caixa/)
-  assert.match(panel, /Nenhuma cobranca adicional e nenhuma nova receita/)
+  const card = await read('src/modules/petshop/pages/AppointmentFinanceCard.jsx')
+  assert.match(panel, /<AppointmentFinanceCard/)
+  assert.match(card, /Conferir pagamento e lancar no caixa/)
+  assert.match(card, /Nenhuma cobranca adicional e nenhuma nova receita/)
   assert.match(migration, /sales_tenant_appointment_unique/)
   assert.match(migration, /'agenda'/)
   assert.match(migration, /appointment_id/)
