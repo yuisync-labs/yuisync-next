@@ -459,6 +459,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
     () => buildCombinedCatalogUsageSummary(activeSubscriptions, services),
     [activeSubscriptions, services],
   )
+  const availablePackageUsage = packageUsage.filter((item) => item.remaining > 0)
   const packageServiceEntries = useMemo(() => packageUsage.filter((item) => (
     item.service_kind === 'catalog'
     && item.catalog_service
@@ -832,7 +833,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
 
             <div ref={servicePickerRef}>
               <label className="inp-label">{serviceGroupLabel}</label>
-              {serviceGroup === 'banho_tosa' && activeSubscriptions.length > 0 && (
+              {serviceGroup === 'banho_tosa' && availablePackageUsage.length > 0 && (
                 <section data-yuisync-native-package-panel className="mb-3 rounded-2xl border border-emerald-400/35 bg-emerald-500/10 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -846,8 +847,8 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
                     <span className="badge badge-green">Agenda nativa v1</span>
                   </div>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    {packageUsage.map((item) => (
-                      <span key={item.service_type} className={`badge ${Number(item.remaining || 0) > 0 ? 'badge-blue' : 'badge-gray'}`}>
+                    {availablePackageUsage.map((item) => (
+                      <span key={item.service_type} className="badge badge-blue">
                         {item.label}: {item.remaining}/{item.total} disponíveis{item.reserved > 0 ? ` · ${item.reserved} reservado(s)` : ''}
                       </span>
                     ))}

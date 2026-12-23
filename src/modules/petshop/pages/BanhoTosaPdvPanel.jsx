@@ -19,6 +19,7 @@ import {
 } from './appointmentCheckoutFlow'
 import { isGroomingAppointment } from '../lib/appointmentPackageUi'
 import AppointmentFinanceCard, { mapAppointment } from './AppointmentFinanceCard'
+import { LOCAL_CHECKOUT_SPLIT_INVALID } from './appointmentPaymentRecovery'
 
 // Shared by the full Orders view and the scoped Agenda payment card. Keep the
 // compatibility surface in this existing PDV boundary; never load the full day for one card.
@@ -52,7 +53,9 @@ export async function submitAppointmentPayment({ tenantId, moduleId, appointment
     : []
   if (splitEnabled && (!paymentSplits.length || paymentSplits.some(item => !Number.isFinite(item.amount))
     || paymentSplits.reduce((sum, item) => sum + Math.round(item.amount * 100), 0) !== Math.round(totals.total * 100))) {
-    throw new Error('Os pagamentos divididos precisam fechar exatamente o valor do atendimento.')
+    const error = new Error('Os pagamentos divididos precisam fechar exatamente o valor do atendimento.')
+    error.code = LOCAL_CHECKOUT_SPLIT_INVALID
+    throw error
   }
   const response = await supabase.rpc('checkout_petshop_appointment_transaction', {
     p_payload: { tenant_id: tenantId, module_id: moduleId, appointment_id: appointmentId,

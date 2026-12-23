@@ -41,6 +41,25 @@ function selectPet() { fireEvent.click(screen.getByRole('option', { name: /Alice
 const transport = () => screen.getByLabelText('Transporte do pet')
 const apply = () => fireEvent.click(screen.getByRole('button', { name: 'Usar Quatro visitas' }))
 
+it('oculta o painel da Agenda se todos os benefícios do pacote já estão reservados', () => {
+  const reserved = subscription({ services_used: { bath_small: 1 }, services_reserved: { bath_small: 3, motodog: 4 } })
+  modal([reserved])
+  selectPet()
+  expect(activeSubscriptionsForClient([reserved], pet.id)).toEqual([reserved])
+  expect(screen.queryByText('Pacote ativo · prioridade')).not.toBeInTheDocument()
+  expect(screen.queryByText(/0\/4 disponíveis/)).not.toBeInTheDocument()
+  expect(screen.queryByText(/não possui pacote ativo/)).not.toBeInTheDocument()
+})
+
+it('mantém o painel e a opção de aplicar pacote se ainda houver saldo', () => {
+  modal([subscription({ services_used: { bath_small: 1 }, services_reserved: { bath_small: 2, motodog: 4 } })])
+  selectPet()
+  expect(screen.getByText('Pacote ativo · prioridade')).toBeVisible()
+  expect(screen.getByText(/Banho pequeno: 1\/4 disponíveis/)).toBeVisible()
+  expect(screen.queryByText(/0\/4 disponíveis/)).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Usar Quatro visitas' })).toBeEnabled()
+})
+
 it('pré-seleciona ida e volta e endereço após aplicar pacote; não salva tarifa automaticamente; preserva override', () => {
   const create = modal()
   selectPet()

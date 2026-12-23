@@ -1,3 +1,4 @@
+import { Card } from '../../../components/ui'
 import { Banknote, CheckCircle2, CreditCard, PawPrint, Smartphone, Wallet } from 'lucide-react'
 import { fmtCurrency } from '../../../lib/supabase'
 import { appointmentServiceNames } from '../lib/appointmentPackageUi'
@@ -60,7 +61,7 @@ export default function AppointmentFinanceCard({
   const zeroTotal = totals.total <= 0.005
 
   return (
-    <article data-yuisync-appointment-checkout={appointment.id} className={`rounded-2xl border p-4 ${highlighted ? 'ring-2 ring-amber-400/60' : ''} ${sale || zeroTotal ? 'border-emerald-500/25 bg-emerald-500/[0.06]' : 'border-[var(--border)] bg-card'}`}>
+    <Card as="article" tone={sale || zeroTotal ? 'success' : 'neutral'} data-yuisync-appointment-checkout={appointment.id} className={`p-4 ${highlighted ? 'ring-2 ring-amber-400/60' : ''}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="flex items-center gap-2 text-base font-black text-text">
@@ -195,6 +196,6 @@ export default function AppointmentFinanceCard({
           <Wallet size={15} /> Conferir pagamento e lancar no caixa
         </button>
       )}
-    </article>
+    </Card>
   )
 }

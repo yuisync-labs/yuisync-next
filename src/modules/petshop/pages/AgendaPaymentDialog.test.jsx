@@ -23,7 +23,7 @@ beforeEach(() => {
   lookup()
   mocks.rpc.mockImplementation(async name => name === reconcile ? { data: {} } : { data: { sale_id: 'sale1', payment_method: 'pix' } })
 })
-afterEach(() => { cleanup(); vi.resetAllMocks() })
+afterEach(() => { cleanup(); sessionStorage.clear(); vi.resetAllMocks() })
 
 it('abre o card nativo no local e lê apenas a venda do agendamento no tenant; cancelar não cobra', async () => {
   const chain = lookup(), close = vi.fn()
@@ -94,4 +94,84 @@ it('após o PATCH confirmado só consulta a venda, sem reconciliar o pacote pela
   expect(await screen.findByRole('button',{name:'Confirmar pagamento'})).toBeInTheDocument()
   expect(mocks.from).toHaveBeenCalledOnce()
   expect(mocks.rpc).not.toHaveBeenCalled()
+})
+
+it('recupera uma única venda concluída quando a resposta se perde e exibe o método realmente salvo', async () => {
+  const chain = lookup()
+  const records = []
+  chain.limit.mockImplementation(async () => ({ data: [...records] }))
+  mocks.rpc.mockImplementation(async name => {
+    if (name === reconcile) return { data: {} }
+    records.push({ id: 'sale1', appointment_id: appt.id, payment_method: 'credito', created_at: '2026-10-15' })
+    throw new TypeError('Failed to fetch')
+  })
+  open()
+  const btn = await screen.findByRole('button', { name: 'Confirmar pagamento' })
+  fireEvent.click(screen.getByRole('button', { name: 'Pix' }))
+  fireEvent.click(btn)
+  fireEvent.click(btn)
+  expect(await screen.findByText('Pagamento conferido')).toBeInTheDocument()
+  expect(screen.getByText(/^Credito ·/)).toBeInTheDocument()
+  expect(screen.queryByText(/^Pix ·/)).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Confirmar pagamento' })).not.toBeInTheDocument()
+  expect(records).toHaveLength(1)
+  expect(mocks.rpc.mock.calls.filter(([name]) => name === confirm)).toHaveLength(1)
+  expect(chain.eq.mock.calls.slice(-4)).toEqual([
+    ['tenant_id', 't1'], ['module_id', 'petshop'], ['status', 'concluido'], ['appointment_id', appt.id],
+  ])
+})
+
+it('se a releitura falha, não encontra venda ou a tela é reaberta, só permite conferir sem lançar', async () => {
+  const chain = lookup()
+  chain.limit.mockResolvedValueOnce({ data: [] }).mockRejectedValueOnce(new TypeError('offline'))
+  mocks.rpc.mockImplementation(async name => {
+    if (name === reconcile) return { data: {} }
+    throw new TypeError('connection reset')
+  })
+  const first = open()
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirmar pagamento' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Não receba novamente')
+  const retry = screen.getByRole('button', { name: 'Conferir novamente' })
+  await waitFor(() => expect(retry).toBeEnabled())
+  fireEvent.click(retry)
+  await waitFor(() => expect(retry).toBeEnabled())
+  expect(chain.limit).toHaveBeenCalledTimes(3)
+  expect(screen.queryByRole('button', { name: 'Confirmar pagamento' })).not.toBeInTheDocument()
+  first.unmount()
+  open()
+  expect(await screen.findByRole('alert')).toHaveTextContent('Não receba novamente')
+  expect(mocks.rpc.mock.calls.filter(([name]) => name === confirm)).toHaveLength(1)
+  expect(mocks.rpc.mock.calls.filter(([name]) => name === reconcile)).toHaveLength(1)
+  // The original request may commit after a previous empty read.
+  chain.limit.mockResolvedValueOnce({ data: [{ id: 'late', appointment_id: appt.id, payment_method: 'pix' }] })
+  fireEvent.click(screen.getByRole('button', { name: 'Conferir novamente' }))
+  expect(await screen.findByText('Pagamento conferido')).toBeInTheDocument()
+  expect(mocks.rpc.mock.calls.filter(([name]) => name === confirm)).toHaveLength(1)
+})
+
+it('uma rejeição explícita anterior à gravação mantém a correção manual, sem reenvio automático', async () => {
+  const chain = lookup()
+  mocks.rpc.mockImplementation(async name => name === reconcile ? { data: {} }
+    : { error: { status: 409, code: 'PAYMENT_TOTAL_MISMATCH', message: 'Confira os valores informados' } })
+  open()
+  const btn = await screen.findByRole('button', { name: 'Confirmar pagamento' })
+  fireEvent.click(btn)
+  expect(await screen.findByText('Confira os valores informados')).toBeInTheDocument()
+  expect(btn).toBeEnabled()
+  expect(chain.limit).toHaveBeenCalledTimes(1)
+  expect(mocks.rpc.mock.calls.filter(([name]) => name === confirm)).toHaveLength(1)
+})
+
+it('uma resposta idempotente confere a venda persistida sem exibir o meio escolhido na segunda tentativa', async () => {
+  const chain = lookup()
+  chain.limit.mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({
+    data: [{ id: 'existing', appointment_id: appt.id, payment_method: 'pix' }],
+  })
+  mocks.rpc.mockImplementation(async name => name === reconcile ? { data: {} }
+    : { data: { sale_id: 'existing', idempotent: true } })
+  open()
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirmar pagamento' }))
+  expect(await screen.findByText(/^Pix ·/)).toBeInTheDocument()
+  expect(screen.queryByText(/^Dinheiro ·/)).not.toBeInTheDocument()
+  expect(mocks.rpc.mock.calls.filter(([name]) => name === confirm)).toHaveLength(1)
 })
