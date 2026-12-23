@@ -77,6 +77,14 @@ export async function createAppTenant(name) {
   return result
 }
 
+export function getPetshopDailySalesSummary({ tenantId, moduleId, date, offset }) {
+  const params = new URLSearchParams({ date, offset })
+  return apiRequest(`/petshop/sales/daily-summary?${params}`, {
+    method: 'GET',
+    headers: { 'x-tenant-id': tenantId, 'x-module-id': moduleId },
+  }).then(({ data }) => data)
+}
+
 export function checkoutPetshop(payload) {
   return apiRequest('/petshop/checkout', {
     method: 'POST',

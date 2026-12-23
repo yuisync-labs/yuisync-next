@@ -1,4 +1,6 @@
 import { useState, useCallback } from 'react'
+import { isVisualPreviewSession } from '../../lib/visualPreview'
+import { readCatalogProducts } from '../../modules/petshop/lib/catalogReadApi'
 import { supabase } from '../../lib/supabase'
 import { useModuleCtx } from '../../context/ModuleContext'
 import { useAuthCtx } from '../../context/AuthContext'
@@ -35,7 +37,8 @@ export function useProducts() {
   const [loading, setLoading]     = useState(false)
   const [error, setError]         = useState(null)
   const { activeModuleId } = useModuleCtx()
-  const { activeTenantId } = useAuthCtx()
+  const { activeTenantId, session } = useAuthCtx()
+  const principalId = session?.user?.id
 
   const load = useCallback(async (filters = {}) => {
     if (!activeModuleId) return
@@ -253,9 +256,12 @@ export function useProducts() {
     setProducts(prev => prev.filter(p => p.id !== id))
   }, [activeModuleId, activeTenantId])
 
-  const getCriticalStock = useCallback(async () => {
+  const getCriticalStock = useCallback(async ({ throwOnError = false } = {}) => {
     if (!activeModuleId) return []
     try {
+      if (activeModuleId === 'petshop' && !isVisualPreviewSession()) {
+        return await readCatalogProducts('critical-stock', { tenantId: activeTenantId, moduleId: activeModuleId, principalId })
+      }
       const { data, error } = await runWithTenantFallback(activeTenantId, async (includeTenant) => {
         return fetchAllProductPages(() => {
           let q = supabase
@@ -272,10 +278,11 @@ export function useProducts() {
       if (error) throw error
       return (data || []).filter(p => p.stock_quantity <= p.min_stock)
     } catch (e) {
+      if (throwOnError) throw e
       console.error('Error fetching critical stock:', e)
       return []
     }
-  }, [activeModuleId, activeTenantId])
+  }, [activeModuleId, activeTenantId, principalId])
 
   const stockStatus = (p) => {
     if (p.stock_quantity === 0)           return 'esgotado'

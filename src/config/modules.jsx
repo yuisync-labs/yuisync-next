@@ -5,7 +5,6 @@ import {
   FileText, CreditCard, Shield, Trophy, Megaphone,
   Wallet, ClipboardList, Webhook, Rocket,
 } from 'lucide-react'
-import { DashboardServiceKpiEnhancer } from '../modules/petshop/components/DashboardServiceKpiEnhancer'
 import { ClientHistoryGroomingEnhancer } from '../modules/petshop/components/ClientHistoryGroomingEnhancer'
 
 const DashboardPage = lazy(() => import('../modules/petshop/pages/DashboardPage'))
@@ -31,15 +30,6 @@ const LogsPage = lazy(() => import('../shared/pages/LogsPage'))
 const SupportHubPage = lazy(() => import('../shared/pages/SupportHubPage'))
 const AssistedOnboardingPage = lazy(() => import('../shared/pages/AssistedOnboardingPage'))
 const CustomerFirstRunPage = lazy(() => import('../modules/petshop/pages/CustomerFirstRunPage'))
-
-function DashboardWithServiceKpis(props) {
-  return (
-    <>
-      <DashboardPage {...props} />
-      <DashboardServiceKpiEnhancer />
-    </>
-  )
-}
 
 function AgendaWithClientHistory(props) {
   return (
@@ -147,7 +137,7 @@ export const MODULES = {
     ],
     adminNav: [],
     pages: {
-      dashboard: DashboardWithServiceKpis,
+      dashboard: DashboardPage,
       agenda: AgendaWithClientHistory,
       vendas: VendasPage,
       ordens: OrdensEntregaPage,

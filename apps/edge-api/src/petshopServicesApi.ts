@@ -1,4 +1,4 @@
-import { type BetterAuthRuntimeBindings } from './auth/betterAuthRuntime'
+import { getBetterAuthSession, type BetterAuthRuntimeBindings } from './auth/betterAuthRuntime'
 import { authorizeOperation } from './operationAuthorization'
 
 type Bindings = BetterAuthRuntimeBindings & { DB?: D1Database }
@@ -55,8 +55,8 @@ function optionalNumber(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : Number.NaN
 }
 
-async function resolveScope(request: Request, bindings: Bindings): Promise<{ scope?: Scope; error?: Response }> {
-  const error = await authorizeOperation(request, bindings, request.method === 'GET' ? 'operational' : 'administrative')
+async function resolveScope(request: Request, bindings: Bindings, getSession = getBetterAuthSession): Promise<{ scope?: Scope; error?: Response }> {
+  const error = await authorizeOperation(request, bindings, request.method === 'GET' ? 'operational' : 'administrative', getSession)
   if (error) return { error }
   return { scope: { tenantId: request.headers.get('x-tenant-id')!, moduleId: 'petshop' } }
 }
@@ -181,6 +181,7 @@ async function patchServiceRules(request: Request, bindings: Bindings, serviceId
 export async function handlePetshopServicesApiRequest(
   request: Request,
   bindings: Bindings,
+  getSessionForRead = getBetterAuthSession,
 ): Promise<Response | null> {
   const { pathname } = new URL(request.url)
   const collection = /^\/api\/petshop\/services\/?$/.test(pathname)
@@ -188,7 +189,7 @@ export async function handlePetshopServicesApiRequest(
   if (collection || item) {
     const serviceId = item ? decodeURIComponent(item[1]) : null
     if (serviceId && !ID.test(serviceId)) return json({ code: 'INVALID_SERVICE_ID' }, 400)
-    const resolved = await resolveScope(request, bindings)
+    const resolved = await resolveScope(request, bindings, request.method === 'GET' ? getSessionForRead : getBetterAuthSession)
     if (resolved.error) return resolved.error
     const { tenantId, moduleId } = resolved.scope!
     if (request.method === 'GET') {
