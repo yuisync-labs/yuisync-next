@@ -1,7 +1,7 @@
 import { useDeferredValue, useMemo, useRef, useState, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Calendar, Plus, Search, ChevronLeft, ChevronRight,
+  Calendar, CalendarPlus, Plus, Search, ChevronLeft, ChevronRight,
   Clock, X, Check, AlertCircle, RefreshCw, Trash2, Edit2, Receipt,
   Scissors, Droplets, Stethoscope, Syringe, PawPrint, ClipboardList,
   CheckCircle, Zap, PartyPopper, XCircle, Play, MapPin, Bike, Wallet
@@ -14,6 +14,7 @@ import { fmtCurrency, todayISO } from '../../../lib/supabase'
 import { printThermalReceipt } from '../../../lib/agendaReceiptPrint'
 import { usePetshopAdvanced } from '../hooks/usePetshopAdvanced'
 import { useCatalogPlans } from '../hooks/useCatalogPlans'
+import { listAppointmentsCommand } from '../lib/appointmentCommands'
 import {
   activeSubscriptionsForClient,
   buildCombinedCatalogUsageSummary,
@@ -194,6 +195,7 @@ const STATUSES = [
 const isoDate = (d) =>
   `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
 
+const REPEAT_SOURCE_STATUSES = new Set(['agendado', 'confirmado', 'em_andamento', 'concluido'])
 const addDays = (d, n) => { const r = new Date(d); r.setDate(r.getDate() + n); return r }
 const startOfWeek = (d) => addDays(d, -((d.getDay() + 6) % 7))
 const AGENDA_HOURS = Array.from({ length: 10 }, (_, i) => i + 8)
@@ -378,8 +380,9 @@ function ReceiptModal({ appt, onClose, serviceLabel, staffById = new Map() }) {
 }
 
 // ── Modal de Agendamento ──────────────────────────────────────────────────────
-export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onReceipt, onRefreshSubscriptions, onManagePets, pets, services = SERVICES, subscriptions = [], staff = [], deliveryStaff = [], transportOptions = [], onSearchClients, appointments = [], slotCapacity = MANUAL_SLOT_CAPACITY }) {
+export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRepeat, repeatNotice, onReceipt, onRefreshSubscriptions, onManagePets, pets, services = SERVICES, subscriptions = [], staff = [], deliveryStaff = [], transportOptions = [], onSearchClients, appointments = [], slotCapacity = MANUAL_SLOT_CAPACITY }) {
   const isEdit = !!appt?.id
+  const repeating = Boolean(appt?.repeatFrom)
   const now = new Date()
   const defaultDate = appt?.date || isoDate(now)
   const defaultTime = appt?.time || `${String(now.getHours() + 1).padStart(2, '0')}:00`
@@ -404,13 +407,15 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
     }
   })
   const serviceOptions = [...new Map([...groupOptions, ...legacyOptions].map((service) => [service.value, service])).values()]
-  const initialServiceCodes = existingCodes.length > 0 ? existingCodes : []
+  const initialServiceCodes = repeating
+    ? appt.repeatCodes.filter((code) => groupOptions.some((service) => service.value === code && !isLegacyGenericBathSeed(service)))
+    : existingCodes
   const serviceGroupLabel = serviceGroup === 'veterinaria' ? 'Servicos veterinarios' : 'Servicos de banho/tosa'
   const staffOptions = normalizeOperationalStaff(staff).filter((person) => person.active)
   const deliveryStaffOptions = normalizeDeliveryStaff(deliveryStaff).filter((person) => person.active)
 
   const [form, setForm] = useState({
-    pet_id: isEdit ? appt.pets?.id || appt.client_id || '' : '',
+    pet_id: isEdit ? appt.pets?.id || appt.client_id || '' : appt?.pet_id || '',
     pet_search: '',
     service_codes: initialServiceCodes,
     date: hasValidScheduledDate ? isoDate(scheduledDate) : defaultDate,
@@ -419,16 +424,20 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
       : defaultTime,
     status: isEdit ? appt.status || 'agendado' : 'agendado',
     notes: isEdit ? appt.notes || '' : '',
-    responsible_staff_key: appt.responsible_staff_key || '',
-    delivery_staff_key: isEdit ? appt.delivery_staff_key || appt.motodog?.staff_key || '' : '',
-    transport_choice: isEdit ? 'manual' : 'unset',
-    transport_mode: isEdit ? appt.motodog?.mode || 'cliente_leva' : 'cliente_leva',
-    transport_address: isEdit ? appt.motodog?.address || '' : '',
-    transport_neighborhood: isEdit ? appt.motodog?.neighborhood || '' : '',
-    transport_city: isEdit ? appt.motodog?.city || '' : '',
-    transport_reference: isEdit ? appt.motodog?.reference || '' : '',
+    responsible_staff_key: repeating
+      ? staffOptions.find((person) => person.key === appt.responsible_staff_key)?.key || ''
+      : appt.responsible_staff_key || '',
+    delivery_staff_key: isEdit ? appt.delivery_staff_key || appt.motodog?.staff_key || ''
+      : repeating ? deliveryStaffOptions.find((person) => person.key === appt.motodog?.staff_key)?.key || '' : '',
+    transport_choice: isEdit || repeating ? 'manual' : 'unset',
+    transport_mode: isEdit || repeating ? appt?.motodog?.mode || 'cliente_leva' : 'cliente_leva',
+    transport_address: isEdit || repeating ? appt?.motodog?.address || '' : '',
+    transport_neighborhood: isEdit || repeating ? appt?.motodog?.neighborhood || '' : '',
+    transport_city: isEdit || repeating ? appt?.motodog?.city || '' : '',
+    transport_reference: isEdit || repeating ? appt?.motodog?.reference || '' : '',
   })
   const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
   const [err, setErr] = useState('')
   const [clientPickerOpen, setClientPickerOpen] = useState(() => !form.pet_id)
   const [selectedClient, setSelectedClient] = useState(() => appt?.pets || null)
@@ -656,6 +665,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
   }
 
   async function handleSubmit() {
+    if (savingRef.current) return
     if (form.transport_choice === 'package') return setErr('Confirme a tarifa do MotoDog sugerido ou escolha Cliente traz e busca.')
     if (!form.pet_id) return setErr('Selecione um cliente/pet')
     if (!form.service_codes.length) return setErr('Selecione pelo menos um servico')
@@ -667,8 +677,12 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
 
     const candidateStart = new Date(`${form.date}T${form.time}:00`)
     if (Number.isNaN(candidateStart.getTime())) return setErr('Horario invalido')
+    if (repeating && (candidateStart.getTime() <= Date.now() || candidateStart <= new Date(appt.repeatFromDate))) {
+      return setErr('Escolha um horário futuro, depois do atendimento anterior.')
+    }
     const completing = form.status === 'concluido' && appt?.status !== 'concluido'
     if (completing && !window.confirm('O serviço, valores e cliente/pet estão preenchidos corretamente?')) return
+    savingRef.current = true
     setSaving(true)
     setErr('')
     try {
@@ -681,7 +695,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
         scheduled_at,
         duration_min: effectiveDuration,
         price: serviceTotals.price,
-        status: form.status,
+        status: repeating ? 'agendado' : form.status,
         notes: form.notes,
         responsible_staff_key: form.responsible_staff_key || null,
         responsible_staff_name: staffOptions.find((person) => person.key === form.responsible_staff_key)?.name || null,
@@ -706,6 +720,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
     } catch (error) {
       setErr(error.message)
     } finally {
+      savingRef.current = false
       setSaving(false)
     }
   }
@@ -715,13 +730,17 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
       <div className="modal-box max-w-2xl">
         <div className="modal-header">
           <h2 className="font-display font-bold text-xl text-text">
-            {isEdit ? 'Editar Agendamento' : 'Novo Agendamento'}
+            {repeating ? 'Reagendar próxima data' : isEdit ? 'Editar Agendamento' : 'Novo Agendamento'}
           </h2>
           <button type="button" aria-label="Fechar agendamento" title="Fechar" onClick={onClose} className="text-muted hover:text-text"><X size={18}/></button>
         </div>
 
         <div className="modal-body">
           <div className="space-y-6">
+            {repeating && <p className="text-sm text-muted">Sugestão: 7 dias depois, no mesmo horário. Confira os dados antes de confirmar a nova reserva.</p>}
+            {repeating && initialServiceCodes.length < appt.repeatCodes.length && (
+              <p className="text-sm text-amber-400">Alguns serviços antigos não estão mais disponíveis. Confira a seleção.</p>
+            )}
             <div ref={clientPickerRef} className="bg-card border border-[var(--border)] rounded-2xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="inp-label mb-0 flex items-center gap-2"><Plus size={14}/> Selecionar cliente e pet</label>
@@ -998,7 +1017,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="inp-label">Status da visita</label>
-                <select aria-label="Status do agendamento" className="inp" value={form.status} onChange={(event) => set('status', event.target.value)}>
+                <select aria-label="Status do agendamento" className="inp" disabled={repeating} value={form.status} onChange={(event) => set('status', event.target.value)}>
                   {STATUSES.map((status) => <option key={status.value} value={status.value}>{status.label}</option>)}
                 </select>
               </div>
@@ -1116,8 +1135,9 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
               {selectedPet?.notes && <p className="mt-2 text-xs text-muted">Pré-preenchido com as observações do pet. Você pode complementar sem alterar o cadastro permanente.</p>}
             </div>
 
+            {isEdit && repeatNotice && <p role="status" className="text-sm text-muted">{repeatNotice}</p>}
             {err && (
-              <p className="text-sm bg-red-500/10 text-red-400 border border-red-500/20 rounded-xl px-4 py-3 flex items-center gap-2">
+              <p role="alert" className="text-sm bg-red-500/10 text-red-400 border border-red-500/20 rounded-xl px-4 py-3 flex items-center gap-2">
                 <AlertCircle size={14}/> {err}
               </p>
             )}
@@ -1126,6 +1146,11 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
               {isEdit && appt.status === 'concluido' && (
                 <button type="button" onClick={() => onReceipt(appt)} className="btn btn-secondary justify-center">
                   <Receipt size={15}/> Imprimir ficha
+                </button>
+              )}
+              {isEdit && onRepeat && REPEAT_SOURCE_STATUSES.has(appt.status) && (
+                <button type="button" disabled={saving} onClick={() => onRepeat(appt)} className="btn btn-secondary justify-center">
+                  <CalendarPlus size={15}/> Reagendar próxima data
                 </button>
               )}
               <button onClick={onClose} className="btn btn-secondary flex-1 justify-center">Descartar</button>
@@ -1142,7 +1167,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
 }
 
 // ── Coluna de Status (Kanban) ──────────────────────────────────────────────────
-function KanbanCard({ appt, serviceLabel, statusBadge, onEdit, onStatus, onReceipt, onCompletedAction, needsPayment, services = SERVICES, staffById = new Map() }) {
+function KanbanCard({ appt, serviceLabel, statusBadge, onEdit, onStatus, onReceipt, onCompletedAction, needsPayment, services = SERVICES, staffById = new Map(), transportOptions = [] }) {
   const sb = statusBadge(appt.status)
   const assigned = staffById.get(appt.responsible_staff_key)
   return (
@@ -1184,7 +1209,7 @@ function KanbanCard({ appt, serviceLabel, statusBadge, onEdit, onStatus, onRecei
       {appt.notes && <p className="whitespace-pre-wrap rounded-lg border border-amber-500/20 bg-amber-500/8 px-2.5 py-2 text-xs text-amber-100"><ClipboardList size={12} className="mr-1 inline"/> {appt.notes}</p>}
       <div className="flex items-center justify-between">
         <span className={`badge ${sb.cls} text-[10px]`}>{sb.label}</span>
-        <span className="text-xs font-semibold text-emerald-400">{fmtCurrency(appt.price)}</span>
+        <AgendaBillingLabel appointment={appt} transportOptions={transportOptions}/>
       </div>
       {/* Quick status actions */}
       <div className="flex gap-1.5 pt-1">
@@ -1229,10 +1254,12 @@ export function AgendaTimelineView({
   onEdit,
   onReceipt,
   onCompletedAction,
+  onRepeat,
   needsPayment,
   onCreateAt,
   onSelectDate,
   slotCapacity = MANUAL_SLOT_CAPACITY,
+  transportOptions = [],
 }) {
   const selectedKey = isoDate(selectedDate)
   const hours = useMemo(() => {
@@ -1281,7 +1308,7 @@ export function AgendaTimelineView({
             <p className="yuisync-card-tutor truncate text-[11px] font-semibold text-text/90">Tutor: {appt.pets?.owner_name || 'Cliente'}</p>
             <div className="yuisync-card-service flex items-center justify-between gap-2 text-[10px] text-muted">
               <span className="truncate">{serviceLabel(appt)}</span>
-              <AgendaBillingLabel appointment={appt}/>
+              <AgendaBillingLabel appointment={appt} transportOptions={transportOptions}/>
             </div>
             <MotodogAgendaInfo appt={appt} compact/>
             <p className={`yuisync-card-responsible truncate text-[10px] ${assigned ? "text-muted" : "text-amber-300"}`}>
@@ -1436,6 +1463,14 @@ export function AgendaTimelineView({
                     <button type="button" onClick={() => onEdit(appt)} className="min-w-0 flex-1 truncate text-left hover:text-text">
                       {fmtAppointmentInterval(appt)} · {appt.pets?.pet_name || 'Pet'} · {statusBadge(appt.status).label}
                     </button>
+                    {appt.status === 'concluido' && onRepeat && (
+                      <button type="button" onClick={() => onRepeat(appt)}
+                        aria-label={`Reagendar próxima data de ${appt.pets?.pet_name || 'Pet'}`}
+                        className="shrink-0 rounded-md p-1.5 text-amber-300 hover:bg-amber-500/15"
+                        title="Reagendar próxima data">
+                        <CalendarPlus size={14}/>
+                      </button>
+                    )}
                     {appt.status === 'concluido' && needsPayment?.(appt) && (
                       <button type="button" onClick={() => onCompletedAction?.(appt)}
                         aria-label={`Ver pagamento de ${appt.pets?.pet_name || 'Pet'}`}
@@ -1585,11 +1620,20 @@ export default function AgendaPage({ setPage, onOpenPayment, agendaPeriod: contr
   const { clients: pets, load: loadPets, search: searchPets } = useClients({ syncPetshopDirectory: true })
   const { loadPetshopServices } = usePetshopAdvanced()
   const { loadSubscriptions } = useCatalogPlans()
-  const { storeSettings } = useAuthCtx()
+  const { activeTenantId, storeSettings } = useAuthCtx()
+  const currentTenant = useRef(activeTenantId)
+  currentTenant.current = activeTenantId
 
   const [selectedDate, setSelectedDate] = useState(new Date())
   const [modal, setModal]           = useState(null)   // null | {} | {appt}
   const [receipt, setReceipt]       = useState(null) // appt to print
+  const [repeatNotice, setRepeatNotice] = useState(null)
+  const repeatAttempt = useRef(0)
+  useEffect(() => {
+    setModal((current) => current?.repeatFrom ? null : current)
+    setRepeatNotice(null)
+    return () => { repeatAttempt.current += 1 }
+  }, [activeTenantId])
   const view = 'agenda'
   const [localAgendaPeriod, setLocalAgendaPeriod] = useState('day') // 'day' | 'week'
   const agendaPeriod = controlledAgendaPeriod ?? localAgendaPeriod
@@ -1685,6 +1729,96 @@ export default function AgendaPage({ setPage, onOpenPayment, agendaPeriod: contr
       time,
       responsible_staff_key: responsibleStaffKey,
     })
+  }
+  const openRepeat = async (appointment) => {
+    const scope = activeTenantId
+    const previous = new Date(appointment.scheduled_at || '')
+    const petId = appointment.pet_id || appointment.pets?.id
+    if (!scope || (appointment.tenant_id && appointment.tenant_id !== scope)
+      || !REPEAT_SOURCE_STATUSES.has(appointment.status) || !appointment.id || !petId || Number.isNaN(previous.getTime())) return
+    const attempt = ++repeatAttempt.current
+    const isCurrent = () => currentTenant.current === scope && repeatAttempt.current === attempt
+    let latest = previous
+    setRepeatNotice('Consultando a última data deste pet…')
+    try {
+      const [lastAppointment] = await listAppointmentsCommand({
+        tenantId: scope,
+        moduleId: 'petshop',
+        filters: { pet_id: petId, start: previous.toISOString(), valid_only: '1', sort: 'desc', limit: 1 },
+      })
+      if (!isCurrent()) return
+      const lastStart = new Date(lastAppointment?.scheduled_at || '')
+      if (String(lastAppointment?.pet_id || lastAppointment?.pets?.id) === String(petId) && lastStart > latest) latest = lastStart
+    } catch {
+      if (isCurrent()) setRepeatNotice('Não foi possível conferir a última data deste pet. Tente novamente.')
+      return
+    }
+    const mode = appointment.motodog?.mode || appointment.transport_mode
+    const motodog = isMotodogTransportMode(mode) && transportOptions.some((option) => option.id === mode && option.active !== false)
+      ? {
+          mode,
+          address: appointment.motodog?.address || appointment.transport_address,
+          neighborhood: appointment.motodog?.neighborhood || appointment.transport_neighborhood,
+          city: appointment.motodog?.city || appointment.transport_city,
+          reference: appointment.motodog?.reference || appointment.transport_reference,
+          staff_key: appointment.motodog?.staff_key || appointment.delivery_staff_key,
+        }
+      : null
+    setRepeatNotice(null)
+    setModal({
+      tenantId: scope,
+      repeatFrom: appointment.id,
+      repeatFromDate: latest.toISOString(),
+      repeatCodes: appointmentServiceCodes(appointment),
+      serviceGroup: getAppointmentServiceGroup(appointment, agendaServices),
+      date: isoDate(addDays(latest, 7)),
+      time: timeFromMinutes(minutesOfDay(latest)),
+      pet_id: petId,
+      pets: appointment.pets,
+      responsible_staff_key: appointment.responsible_staff_key,
+      motodog,
+    })
+  }
+
+  async function createRepeat(payload) {
+    const scope = modal.tenantId
+    const petId = payload.pet_id
+    const checkScope = () => {
+      if (!scope || currentTenant.current !== scope) throw new Error('A empresa ativa mudou. Abra o reagendamento novamente.')
+    }
+    checkScope()
+    const start = new Date(payload.scheduled_at)
+    const end = new Date(start.getTime() + payload.duration_min * 60_000)
+    const before = addDays(start, -1)
+    before.setHours(0, 0, 0, 0)
+    const until = new Date(end)
+    until.setHours(23, 59, 59, 999)
+    const rows = await listAppointmentsCommand({
+      tenantId: scope,
+      moduleId: 'petshop',
+      filters: { pet_id: petId, start: before.toISOString(), end: until.toISOString(), valid_only: '1', limit: 50 },
+    })
+    checkScope()
+    const repeatCodes = new Set(payload.services.map(({ code }) => String(code)))
+    const existing = rows.find((appointment) => {
+      if (String(appointment.pet_id || appointment.pets?.id || '') !== String(petId)
+        || !appointmentOccupiesManualSlot(appointment)) return false
+      const otherStart = new Date(appointment.scheduled_at || '')
+      const otherEnd = new Date(otherStart.getTime() + Math.max(15, Number(appointment.duration_min || 60)) * 60_000)
+      const otherCodes = appointmentServiceCodes(appointment)
+      const sameServices = otherCodes.length === repeatCodes.size && otherCodes.every((code) => repeatCodes.has(code))
+      return (otherStart < end && otherEnd > start) || (sameServices && isoDate(otherStart) === isoDate(start))
+    })
+    if (existing) throw new Error('Este pet já tem um agendamento nesse horário ou para os mesmos serviços nessa data. Confira a Agenda antes de marcar de novo.')
+    if (rows.length >= 50) throw new Error('Não foi possível confirmar se já existe um agendamento para a nova data.')
+    const saved = await create({
+      ...payload,
+      idempotency_key: `agenda-repeat:${modal.repeatFrom}:${petId}:${payload.scheduled_at}`,
+    })
+    if (currentTenant.current === scope && saved?.id) setRepeatNotice(
+      `Próxima visita marcada para ${start.toLocaleDateString('pt-BR')} às ${timeFromMinutes(minutesOfDay(start))}.`,
+    )
+    return saved
   }
   const handleStatusChange = async (appointmentId, status) => {
     const updated = await updateStatus(appointmentId, status)
@@ -1815,6 +1949,7 @@ export default function AgendaPage({ setPage, onOpenPayment, agendaPeriod: contr
 
       {/* Content */}
       <div>
+        {repeatNotice && !modal?.id && <p role="status" className="mb-3 text-sm text-muted">{repeatNotice}</p>}
         <div className="min-w-0" aria-busy={loading || undefined}>
           {loading && appointments.length > 0 && (
             <div role="status" aria-live="polite" className="mb-3 flex items-center gap-2 rounded-lg border border-[var(--border2)] bg-surface px-3 py-2 text-xs text-muted">
@@ -1854,7 +1989,9 @@ export default function AgendaPage({ setPage, onOpenPayment, agendaPeriod: contr
           onEdit={(appointment) => setModal(appointment)}
           onReceipt={setReceipt}
           onCompletedAction={handleCompletedAction}
+          onRepeat={activeTenantId ? openRepeat : undefined}
           needsPayment={needsPayment}
+          transportOptions={transportOptions}
           slotCapacity={MANUAL_SLOT_CAPACITY}
           onCreateAt={openSlotModal}
           onSelectDate={setSelectedDate}
@@ -1893,7 +2030,7 @@ export default function AgendaPage({ setPage, onOpenPayment, agendaPeriod: contr
                         )}
                       </td>
                       <td><span className={`badge ${sb.cls}`}>{sb.label}</span></td>
-                      <td><span className="font-semibold text-emerald-400">{fmtCurrency(a.price)}</span></td>
+                      <td><AgendaBillingLabel appointment={a} transportOptions={transportOptions}/></td>
                       <td><span className="text-xs text-muted truncate max-w-[120px] block">{a.notes || '—'}</span></td>
                       <td>
                         <div className="flex items-center gap-1">
@@ -1949,7 +2086,7 @@ export default function AgendaPage({ setPage, onOpenPayment, agendaPeriod: contr
                     <KanbanCard key={a.id} appt={a} serviceLabel={serviceLabel} statusBadge={statusBadge}
                       onEdit={(a) => setModal(a)} onStatus={handleStatusChange} onReceipt={setReceipt}
                       onCompletedAction={handleCompletedAction} needsPayment={needsPayment}
-                      services={agendaServices} staffById={staffById}/>
+                      services={agendaServices} staffById={staffById} transportOptions={transportOptions}/>
                   ))}
                   {colItems.length === 0 && (
                     <div className="border border-dashed border-[var(--border)] rounded-xl p-4 text-center">
@@ -1968,9 +2105,10 @@ export default function AgendaPage({ setPage, onOpenPayment, agendaPeriod: contr
       </div>
 
       {/* Modals */}
-      {modal !== null && (
+      {modal !== null && (!modal.repeatFrom || modal.tenantId === activeTenantId) && (
         <ApptModal
-          appt={modal?.id ? modal : modal}
+          key={modal.repeatFrom ? `repeat:${modal.repeatFrom}` : modal.id || 'new'}
+          appt={modal}
           pets={pets}
           services={agendaServices}
           subscriptions={subscriptions}
@@ -1980,9 +2118,11 @@ export default function AgendaPage({ setPage, onOpenPayment, agendaPeriod: contr
           onSearchClients={searchPets}
           appointments={appointments}
           slotCapacity={MANUAL_SLOT_CAPACITY}
-          onClose={() => setModal(null)}
-          onCreate={create}
+          onClose={() => { repeatAttempt.current += 1; setModal(null) }}
+          onCreate={modal.repeatFrom ? createRepeat : create}
           onUpdate={update}
+          onRepeat={activeTenantId ? openRepeat : undefined}
+          repeatNotice={repeatNotice}
           onCompleted={handleCompletedAction}
           onRefreshSubscriptions={() => loadSubscriptions().then((items) => setSubscriptions(items || []))}
           onManagePets={() => { setModal(null); setPage?.('pets') }}

@@ -6,7 +6,6 @@ import { fmtCurrency, todayISO } from '../../../lib/supabase'
 import { receiptShell, writeAndPrint } from '../../../lib/agendaReceiptPrint'
 import {
   appointmentInterval,
-  appointmentPriceBreakdown,
   chooseAgendaSlot,
   findAgendaCardCandidate,
   isoDate,
@@ -458,10 +457,7 @@ function ResolvedAgendaOperations({ onOpenPayment, agendaPeriod, refreshVersion 
         if (outer?.classList.contains('absolute')) outer.classList.add('yuisync-resolved-outer')
 
         compactCard(card, trigger)
-        const prices = appointmentPriceBreakdown(appointment, transportOptions)
-        const priceSpan = [...trigger.querySelectorAll('span')]
-          .find((element) => /^r\$\s*/i.test(String(element.textContent || '').trim()))
-        if (priceSpan && priceSpan.textContent !== fmtCurrency(prices.total)) priceSpan.textContent = fmtCurrency(prices.total)
+
 
         let actions = card.querySelector('[data-yuisync-resolved-actions]')
         if (!actions) {

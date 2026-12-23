@@ -33,7 +33,7 @@ if (!agenda.includes('data-yuisync-card-kind={billingPresentation.cardKind}')) {
   process.exit(1)
 }
 
-if (!agenda.includes('<AgendaBillingLabel appointment={appt}/>')) {
+if (!agenda.includes('<AgendaBillingLabel appointment={appt} transportOptions={transportOptions}/>')) {
   console.error('Agenda card value must be rendered declaratively from the appointment model.')
   process.exit(1)
 }

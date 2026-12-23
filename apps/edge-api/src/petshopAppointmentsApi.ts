@@ -248,14 +248,23 @@ async function readAppointments(request: Request, bindings: Bindings, appointmen
   const requestedClientId = text(url.searchParams.get('client_id'))
   if (requestedClientId && !ID.test(requestedClientId)) return json({ code: 'INVALID_CLIENT_ID' }, 400)
   const clientId = requestedClientId || null
+  const petId = text(url.searchParams.get('pet_id')) || null
+  if (petId && !ID.test(petId)) return json({ code: 'INVALID_PET_ID' }, 400)
+  const validOnly = url.searchParams.get('valid_only') === '1'
+  if (validOnly && !petId) return json({ code: 'PET_REQUIRED_FOR_VALID_APPOINTMENTS' }, 400)
   const requestedLimit = Number(url.searchParams.get('limit'))
-  const listLimit = clientId
+  const listLimit = clientId || petId
     ? Math.max(1, Math.min(50, Number.isFinite(requestedLimit) ? Math.trunc(requestedLimit) : 12))
     : 500
   const orderDirection = url.searchParams.get('sort') === 'desc' ? 'DESC' : 'ASC'
 
   const dateFilters: string[] = []
-  const dateParams: number[] = []
+  const dateParams: Array<string | number> = []
+  if (petId) {
+    dateFilters.push('AND a.pet_id = ?')
+    dateParams.push(petId)
+  }
+  if (validOnly) dateFilters.push("AND a.status IN ('scheduled','confirmed','in_progress','completed')")
   if (start !== null) {
     dateFilters.push('AND a.scheduled_at_ms >= ?')
     dateParams.push(start)

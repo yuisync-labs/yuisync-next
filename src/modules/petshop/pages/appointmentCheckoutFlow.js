@@ -14,9 +14,9 @@ function activePackageBenefits(appointment = {}) {
   return benefits.filter((benefit) => ['reserved', 'consumed'].includes(String(benefit?.status || appointment.subscription_benefit_status || 'reserved')))
 }
 
-function itemHasServiceBenefit(item = {}, benefits = [], itemCount = 0) {
+function itemHasServiceBenefit(item = {}, benefits = []) {
   if (item?.benefit_used === true || item?.subscription_benefit_used === true) return true
-  const code = String(item?.code || item?.service_type || '').trim()
+  const code = String(item?.code || item?.service_code || item?.service_type || '').trim()
   const key = String(item?.benefit_key || '').trim()
   const serviceBenefits = benefits.filter((benefit) => benefit?.kind === 'service')
   return serviceBenefits.some((benefit) => {
@@ -24,7 +24,7 @@ function itemHasServiceBenefit(item = {}, benefits = [], itemCount = 0) {
     const benefitKey = String(benefit?.key || benefit?.benefit_key || '').trim()
     return (code && benefitCode === code)
       || (key && benefitKey === key)
-      || (itemCount === 1 && !benefitCode)
+      || (!benefitCode && code && benefitKey === code)
   })
 }
 
@@ -48,7 +48,7 @@ export function appointmentCheckoutTotals(appointment = {}, transportOptions = [
     : Math.max(0, Number(appointment.price || 0) - catalogTransport)
   const netServices = items.length
     ? items.reduce((sum, item) => (
-      sum + (itemHasServiceBenefit(item, benefits, items.length)
+      sum + (itemHasServiceBenefit(item, benefits)
         ? 0
         : Math.max(0, Number(item?.unit_price ?? item?.price ?? item?.default_price ?? 0)))
     ), 0)

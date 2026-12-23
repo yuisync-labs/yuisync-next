@@ -118,7 +118,6 @@ function parseBenefits(value: string | null): Record<string, unknown>[] {
 
 function serviceCoveredByBenefit(
   service: AppointmentServiceRow,
-  services: AppointmentServiceRow[],
   benefits: Record<string, unknown>[],
   fallbackStatus: string | null,
 ): boolean {
@@ -134,7 +133,7 @@ function serviceCoveredByBenefit(
     return Boolean(
       (benefitCode && benefitCode === service.service_code)
       || (benefitKey && benefitKey === service.service_code)
-      || (services.length === 1 && !benefitCode)
+
     )
   })
 }
@@ -312,13 +311,12 @@ async function checkoutAppointmentRpc(
   const benefitDiscountCents = services.reduce((sum, service) => (
     sum + (serviceCoveredByBenefit(
       service,
-      services,
       benefits,
       appointment.subscription_benefit_status,
     ) ? Math.max(0, Number(service.unit_price_cents || 0)) : 0)
   ), 0)
   const storedDiscountCents = Math.max(0, Number(appointment.subscription_discount_cents || 0))
-  const discountCents = Math.min(catalogServiceCents, Math.max(storedDiscountCents, benefitDiscountCents))
+  const discountCents = Math.min(catalogServiceCents, services.length ? benefitDiscountCents : storedDiscountCents)
 
   const requestedTransportCents = Math.max(0, cents(payload.transport_fee))
   const catalogTransportCents = Math.max(

@@ -24,6 +24,7 @@ type AppointmentRow = {
   subscription_id: string | null
   subscription_benefit_used: number
   subscription_benefit_status: string | null
+  billing_intent_type?: string
   subscription_benefits_json: string
   subscription_label: string | null
   subscription_discount_cents: number
@@ -478,7 +479,7 @@ async function reconcileCompletedAppointment(
 
   const appointment = await env.DB.prepare(`
     SELECT id,client_id,status,subtotal_cents,transport_fee_cents,
-           subscription_id,subscription_benefit_used,subscription_benefit_status,
+           billing_intent_type,subscription_id,subscription_benefit_used,subscription_benefit_status,
            subscription_benefits_json,subscription_label,subscription_discount_cents
     FROM appointments
     WHERE tenant_id=?1 AND module_id=?2 AND id=?3
@@ -517,6 +518,12 @@ async function reconcileCompletedAppointment(
         appointment,
       },
     })
+  }
+
+  if (appointment.subscription_benefit_status === 'released'
+    && appointment.billing_intent_type === 'standalone' && !appointment.subscription_id) {
+    return json({ data: { changed: false, appointment_id: appointmentId, subscription_id: null,
+      covered_by_subscription: false, consumed_qty: 0, discount: 0, appointment } })
   }
 
   const serviceResult = await env.DB.prepare(`
