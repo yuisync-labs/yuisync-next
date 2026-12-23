@@ -60,8 +60,10 @@ export function appointmentPackagePresentation(appointment = {}) {
     return item?.benefit_used === true || ACTIVE_PACKAGE_BENEFIT_STATUSES.has(itemState)
   })
 
+  const itemCodes = new Set(serviceItems.map((item) => String(item?.code || item?.service_code || item?.service_type || '').trim()).filter(Boolean))
   const activeServiceBenefit = benefits.some((benefit) => (
     !isTransportBenefit(benefit) && benefitIsActive(benefit, benefitState)
+      && (!serviceItems.length || itemCodes.has(String(benefit.service_code || benefit.key || benefit.benefit_key || '').trim()))
   ))
   const hasDetailedBenefits = benefits.length > 0
   const transportOnlyBenefit = hasDetailedBenefits
@@ -72,7 +74,7 @@ export function appointmentPackagePresentation(appointment = {}) {
   // take precedence when deciding how the grooming service itself is billed.
   const hasActiveServiceBenefit = itemUsesPackage
     || activeServiceBenefit
-    || (!hasDetailedBenefits && (
+    || (!serviceItems.length && !hasDetailedBenefits && (
       ACTIVE_PACKAGE_BENEFIT_STATUSES.has(benefitState)
       || appointment.subscription_benefit_used === true
     ))
@@ -87,7 +89,7 @@ export function appointmentPackagePresentation(appointment = {}) {
     ? 'subscription'
     : transportOnlyBenefit || explicitlyReleased
       ? 'standalone'
-      : !hasDetailedBenefits && (billingIntent === 'subscription' || hasSubscriptionIdentity)
+      : !serviceItems.length && !hasDetailedBenefits && (billingIntent === 'subscription' || hasSubscriptionIdentity)
         ? 'subscription'
         : 'standalone'
 

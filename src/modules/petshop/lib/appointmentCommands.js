@@ -70,7 +70,11 @@ async function appointmentRequest(path, { tenantId, moduleId = 'petshop', method
             ['service_type', 'eq', url.searchParams.get('service_type')],
             ['employee_id', 'eq', url.searchParams.get('employee_id')],
             ['client_id', 'eq', url.searchParams.get('client_id')],
+            ['pet_id', 'eq', url.searchParams.get('pet_id')],
           ].filter(([, , value]) => value).map(([column, op, value]) => ({ column, op, value }))
+      if (!appointmentId && url.searchParams.get('valid_only') === '1') {
+        filters.push({ op: 'in', column: 'status', value: ['agendado', 'confirmado', 'em_andamento', 'concluido'] })
+      }
       const descending = url.searchParams.get('sort') === 'desc'
       const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit')) || 500))
       const result = runVisualPreviewQuery({ table: 'appointments', filters, orders: [{ column: 'scheduled_at', ascending: !descending }], limit })

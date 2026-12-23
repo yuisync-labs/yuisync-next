@@ -1,8 +1,12 @@
 import { fmtCurrency } from '../../../lib/supabase'
+import { appointmentCheckoutTotals } from '../pages/appointmentCheckoutFlow'
 import { appointmentPackagePresentation } from '../lib/appointmentBillingPresentation'
 
-export function AgendaBillingLabel({ appointment }) {
+export function AgendaBillingLabel({ appointment, transportOptions = [] }) {
   const presentation = appointmentPackagePresentation(appointment)
+  const amount = appointment?.service_items?.length
+    ? appointmentCheckoutTotals(appointment, transportOptions).total
+    : presentation.usesPackage ? 0 : appointment?.price
 
   if (presentation.usesPackage) {
     return (
@@ -11,7 +15,7 @@ export function AgendaBillingLabel({ appointment }) {
         data-billing-source="subscription"
         data-benefit-state={presentation.benefitState || ''}
       >
-        PACOTE · R$ 0,00
+        PACOTE · {fmtCurrency(amount)}
       </span>
     )
   }
@@ -22,7 +26,7 @@ export function AgendaBillingLabel({ appointment }) {
       data-billing-source="standalone"
       data-benefit-state={presentation.benefitState || ''}
     >
-      {fmtCurrency(appointment?.price)}
+      {fmtCurrency(amount)}
     </span>
   )
 }

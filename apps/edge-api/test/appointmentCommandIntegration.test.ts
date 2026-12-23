@@ -274,6 +274,57 @@ describe('appointment command policy in workerd', () => {
       expect(secondBody?.appointment.id).not.toBe(firstBody.data.appointment_id)
       expect(secondBody?.appointment).toEqual(expect.objectContaining({ client_id: clientId, pet_id: petId }))
 
+      const queryLatest = async (id: string, scope = tenantId) => {
+        const target = new URL('https://edge.test/api/petshop/appointments')
+        for (const [key, value] of Object.entries({ pet_id: id, valid_only: '1', sort: 'desc', limit: '1' })) {
+          target.searchParams.set(key, value)
+        }
+        return handlePetshopAppointmentsApiRequest(new Request(target, {
+          headers: { cookie, 'x-tenant-id': scope, 'x-module-id': 'petshop' },
+        }), bindings())
+      }
+
+      // A later appointment of another pet of the same tutor must not shift this pet's suggestion.
+      const otherPetId = `other-pet-${suffix}`
+      const otherAppointmentId = `other-visit-${suffix}`
+      await db.batch([
+        db.prepare("INSERT INTO pets(tenant_id,module_id,id,client_id,name,species,status,created_at_ms,updated_at_ms) VALUES(?1,'petshop',?2,?3,'Outro pet','dog','active',?4,?4)")
+          .bind(tenantId, otherPetId, clientId, now),
+        db.prepare("INSERT INTO appointments(tenant_id,module_id,id,client_id,pet_id,scheduled_at_ms,duration_min,service_group,status,source,created_at_ms,updated_at_ms) VALUES(?1,'petshop',?2,?3,?4,?5,50,'banho_tosa','scheduled','manual',?6,?6)")
+          .bind(tenantId, otherAppointmentId, clientId, otherPetId, Date.parse('2026-10-23T13:00:00.000Z'), now),
+      ])
+      // A later cancelled visit cannot shift the 7-day suggestion.
+      await db.prepare("UPDATE appointments SET status='cancelled' WHERE tenant_id=?1 AND module_id='petshop' AND id=?2")
+        .bind(tenantId, secondBody!.appointment.id).run()
+      try {
+        const latest = await queryLatest(petId)
+        expect(latest?.status).toBe(200)
+        await expect(latest?.json()).resolves.toEqual({
+          appointments: [expect.objectContaining({ id: firstBody.data.appointment_id, pet_id: petId })],
+        })
+        const missing = await queryLatest('another-pet')
+        await expect(missing?.json()).resolves.toEqual({ appointments: [] })
+        expect((await queryLatest('invalid pet id'))?.status).toBe(400)
+        expect((await queryLatest(petId, 'unauthorized-tenant'))?.status).toBe(403)
+      } finally {
+        await db.prepare("UPDATE appointments SET status='scheduled' WHERE tenant_id=?1 AND module_id='petshop' AND id=?2")
+          .bind(tenantId, secondBody!.appointment.id).run()
+      }
+
+      const newest = await queryLatest(petId)
+      await expect(newest?.json()).resolves.toEqual({
+        appointments: [expect.objectContaining({ id: secondBody!.appointment.id, pet_id: petId })],
+      })
+
+      const otherPetLatest = await queryLatest(otherPetId)
+      await expect(otherPetLatest?.json()).resolves.toEqual({
+        appointments: [expect.objectContaining({ id: otherAppointmentId, pet_id: otherPetId })],
+      })
+      await db.batch([
+        db.prepare("DELETE FROM appointments WHERE tenant_id=?1 AND module_id='petshop' AND id=?2").bind(tenantId, otherAppointmentId),
+        db.prepare("DELETE FROM pets WHERE tenant_id=?1 AND module_id='petshop' AND id=?2").bind(tenantId, otherPetId),
+      ])
+
       const appointments = await db.prepare("SELECT id,operation_key,operation_fingerprint,scheduled_at_ms,grooming_machine_no FROM appointments WHERE tenant_id=?1 AND module_id='petshop' ORDER BY id")
         .bind(tenantId).all<{ id:string; operation_key:string; operation_fingerprint:string; scheduled_at_ms:number; grooming_machine_no:number|null }>()
       expect(appointments.results).toHaveLength(2)

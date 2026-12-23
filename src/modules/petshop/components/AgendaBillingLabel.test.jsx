@@ -69,3 +69,29 @@ describe('AgendaBillingLabel', () => {
     expect(label).toHaveAttribute('data-billing-source', 'subscription')
   })
 })
+
+it('does not treat a replaced bath reservation as a free grooming service', () => {
+  const appointment = {
+    price: 0, subscription_id: 'sub', subscription_benefit_used: true,
+    subscription_benefit_status: 'reserved', billing_intent_type: 'subscription',
+    transport_mode: 'buscar_e_levar',
+    service_items: [{ name: 'TOSA TESOURA', code: 'tosa', unit_price: 130, benefit_used: false }],
+    subscription_benefits: [{ kind: 'service', key: 'banho', status: 'reserved' }],
+  }
+  const { rerender } = render(<AgendaBillingLabel appointment={appointment} transportOptions={[{ id: 'buscar_e_levar', active: true, fee: 20 }]}/>)
+  const amount = screen.getByText(/R\$/)
+  expect(amount).toHaveTextContent('150')
+  expect(amount).not.toHaveTextContent('PACOTE')
+  rerender(<AgendaBillingLabel appointment={{ ...appointment, subscription_benefits: [{ kind: 'transport', key: 'motodog', status: 'reserved' }] }} transportOptions={[{ id: 'buscar_e_levar', active: true, fee: 20 }]}/>)
+  expect(screen.getByText(/R\$/)).toHaveTextContent('130')
+  expect(screen.getByText(/R\$/)).not.toHaveTextContent('PACOTE')
+})
+
+it('renders the charge on a mixed package service instead of a misleading zero', () => {
+  const label = labelFor({
+    price: 185, subscription_benefit_status: 'reserved',
+    service_items: [{ code: 'banho', unit_price: 55, benefit_used: true }, { code: 'tosa', unit_price: 130, benefit_used: false }],
+    subscription_benefits: [{ kind: 'service', service_code: 'banho', status: 'reserved' }],
+  })
+  expect(label).toHaveTextContent(/PACOTE.*130/)
+})

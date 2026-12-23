@@ -49,7 +49,7 @@ async function authorizedAppointmentState(
   request: Request,
   env: CompatRuntimeBindings,
   appointmentId: string,
-): Promise<{ response?: Response; status?: string; version?: number }> {
+): Promise<{ response?: Response; status?: string; version?: number; benefitStatus?: string }> {
   const url = new URL(request.url)
   url.pathname = '/api/compat/query'
   url.search = ''
@@ -75,14 +75,15 @@ async function authorizedAppointmentState(
   const scope = requestScope(request)
   if (!scope || !env.DB) return { response: json({ code: 'DATABASE_NOT_CONFIGURED' }, 503) }
   const raw = await env.DB.prepare(`
-    SELECT version
+    SELECT version,subscription_benefit_status
     FROM appointments
     WHERE tenant_id=?1 AND module_id=?2 AND id=?3
     LIMIT 1
-  `).bind(scope.tenantId, scope.moduleId, appointmentId).first<{ version: number }>()
+  `).bind(scope.tenantId, scope.moduleId, appointmentId).first<{ version: number; subscription_benefit_status?: string }>()
   return {
     status: normalizedAppointmentStatus(appointment.status),
     version: Math.max(0, Number(raw?.version || 0)),
+    benefitStatus: raw?.subscription_benefit_status,
   }
 }
 
@@ -176,7 +177,15 @@ export async function handleCompletedAppointmentCompletionCompat(
     })
   }
 
-  if (scope && reconciliationData.covered_by_subscription === true && reconciliationData.changed === true) {
+  const repairedConsumption = before.status !== 'completed' && before.benefitStatus === 'reserved'
+    && reconciliationData.changed === false
+    && record(reconciliationData.appointment).subscription_benefit_status === 'consumed'
+  const persistedBenefits = record(reconciliationData.appointment).subscription_benefits_json
+  let repairedQty = 0
+  if (repairedConsumption && typeof persistedBenefits === 'string') {
+    try { const benefits = JSON.parse(persistedBenefits); if (Array.isArray(benefits)) repairedQty = benefits.filter(b => b?.status === 'consumed').length } catch {}
+  }
+  if (scope && reconciliationData.covered_by_subscription === true && (reconciliationData.changed === true || repairedConsumption)) {
     await appendAppointmentOperationalAudit(env, {
       tenantId: scope.tenantId,
       moduleId: scope.moduleId,
@@ -187,7 +196,7 @@ export async function handleCompletedAppointmentCompletionCompat(
       description: 'A conclusão do atendimento consumiu o benefício de uma assinatura ativa.',
       metadata: {
         subscription_id: text(reconciliationData.subscription_id) || null,
-        consumed_qty: Number(reconciliationData.consumed_qty || 0),
+        consumed_qty: repairedConsumption ? repairedQty : Number(reconciliationData.consumed_qty || 0),
         discount: Number(reconciliationData.discount || 0),
       },
     })
