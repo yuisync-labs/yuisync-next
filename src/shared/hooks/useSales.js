@@ -281,8 +281,6 @@ export function useSales() {
   const [sales, setSales] = useState([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
-  const [dailyRevenue, setDailyRevenue] = useState(0)
-  const [monthRevenue, setMonthRevenue] = useState(0)
   const { activeModuleId } = useModuleCtx()
   const { activeTenantId } = useAuthCtx()
 
@@ -347,40 +345,6 @@ export function useSales() {
     } finally {
       setLoading(false)
     }
-  }, [activeModuleId, activeTenantId])
-
-  const loadMetrics = useCallback(async () => {
-    if (!activeModuleId) return null
-
-    const tz = getTimezoneOffset()
-    const today = todayISO()
-    const firstDay = `${today.substring(0, 8)}01`
-
-    const response = await runWithTenantFallback(activeTenantId, async (includeTenant) => {
-      let query = supabase
-        .from('sales')
-        .select('total_price, created_at')
-        .eq('module_id', activeModuleId)
-        .eq('status', 'concluido')
-        .gte('created_at', `${firstDay}T00:00:00${tz}`)
-
-      query = applyTenantFilter(query, activeTenantId, includeTenant)
-      return query
-    })
-
-    const data = response.data || []
-    let dRev = 0
-    let mRev = 0
-
-    data.forEach((sale) => {
-      const val = parseFloat(sale.total_price) || 0
-      mRev += val
-      if (sale.created_at >= `${today}T00:00:00${tz}`) dRev += val
-    })
-
-    setDailyRevenue(dRev)
-    setMonthRevenue(mRev)
-    return { faturamento_hoje: dRev, faturamento_mes: mRev }
   }, [activeModuleId, activeTenantId])
 
   const createSaleLegacy = useCallback(async (saleData, cartItems) => {
@@ -531,9 +495,8 @@ export function useSales() {
     }
 
     await load({ date: todayISO() })
-    await loadMetrics()
     return sale
-  }, [activeModuleId, activeTenantId, load, loadMetrics])
+  }, [activeModuleId, activeTenantId, load])
 
   const createSale = useCallback(async (saleData, cartItems) => {
     if (!cartItems?.length) throw new Error('Carrinho vazio')
@@ -568,9 +531,8 @@ export function useSales() {
     }
 
     await load({ date: todayISO() })
-    await loadMetrics()
     return sale
-  }, [activeModuleId, activeTenantId, load, loadMetrics])
+  }, [activeModuleId, activeTenantId, load])
 
   const issueSaleFiscal = useCallback(async (saleId) => {
     if (!saleId) throw new Error('Venda nao informada para emissao fiscal.')
@@ -643,10 +605,7 @@ export function useSales() {
     sales,
     loading,
     error,
-    dailyRevenue,
-    monthRevenue,
     load,
-    loadMetrics,
     createSale,
     issueSaleFiscal,
     getDailyStats,

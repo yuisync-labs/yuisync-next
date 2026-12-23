@@ -127,6 +127,15 @@ function localDateValue(value) {
   return date.isValid ? date.toISODate() : ''
 }
 
+function formatCycleDate(value) {
+  if (!value) return ''
+  // Civil dates are never interpreted as midnight in the browser's time zone.
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? DateTime.fromISO(value, { zone: PETSHOP_ZONE })
+    : asPetshopDateTime(value)
+  return date.isValid ? date.toFormat('dd/MM/yyyy') : ''
+}
+
 function renewalStartDate(subscription = {}, pendingSubscription = null) {
   if (pendingSubscription?.started_at) return localDateValue(pendingSubscription.started_at)
   if (subscription.next_billing_date) return String(subscription.next_billing_date).slice(0, 10)
@@ -914,7 +923,7 @@ export default function PlanosNativePage({ setPage }) {
     try {
       const [planRows, subscriptionRows, catalogRows] = await Promise.all([
         loadPlans(),
-        loadSubscriptions(),
+        loadSubscriptions({ cycleDates: true }),
         loadPetshopServices(),
       ])
       setCatalogServices(catalogRows || [])
@@ -1067,7 +1076,7 @@ export default function PlanosNativePage({ setPage }) {
         </div>
         <div className="overflow-x-auto">
           <table className="tbl min-w-[1280px]">
-            <thead><tr><th>Pet / Tutor</th><th>Pacote</th><th>Uso no ciclo</th><th>Renovação</th><th>Status</th><th>Ações</th></tr></thead>
+            <thead><tr><th>Pet / Tutor</th><th>Pacote</th><th>Uso no ciclo</th><th>Datas do pacote</th><th>Status</th><th>Ações</th></tr></thead>
             <tbody>
               {filteredSubscriptions.map((subscription) => {
                 const usage = buildEditableUsage(subscription)
@@ -1080,7 +1089,18 @@ export default function PlanosNativePage({ setPage }) {
                     <td><p className="font-semibold text-text">{subscription.client?.pet_name || subscription.client?.owner_name}</p><p className="text-xs text-muted">{subscription.client?.owner_name}</p></td>
                     <td><p className="font-semibold text-text">{subscription.subscription_plans?.name || '-'}</p><p className="text-xs text-muted">{fmtCurrency(subscription.subscription_plans?.price || 0)}</p></td>
                     <td><div className="flex max-w-2xl flex-wrap gap-2">{usage.map((item) => <span key={`${subscription.id}-${item.service_type}`} className={`badge ${item.available > 0 ? 'badge-blue' : 'badge-gray'}`}>{item.service_name}: saldo {item.available}/{item.total} · reservado {item.reserved} · consumido {item.used}</span>)}</div></td>
-                    <td><div className="flex items-center gap-2"><CalendarClock size={14} className={completed ? 'text-sky-400' : 'text-amber-400'}/><span className="text-sm text-text">{completed ? 'Ciclo concluído' : subscription.next_billing_date || '-'}</span></div></td>
+                    <td>
+                      <dl className="grid gap-1 whitespace-nowrap text-xs">
+                        <div><dt className="inline text-muted">{subscription.status === 'pending_payment' ? 'Início previsto: ' : 'Início: '}</dt><dd className="inline text-text">{formatCycleDate(subscription.started_at) || 'Sem data registrada'}</dd></div>
+                        {completed ? (
+                          <div title="Data do último consumo registrado que completou os benefícios do ciclo."><dt className="inline text-muted">Conclusão: </dt><dd className="inline font-semibold text-sky-400">{formatCycleDate(subscription.cycle_completed_at) || 'Sem data registrada'}</dd></div>
+                        ) : subscription.status === 'cancelled' ? (
+                          <div><dt className="inline text-muted">Cancelamento: </dt><dd className="inline text-text">{formatCycleDate(subscription.cancelled_at) || 'Sem data registrada'}</dd></div>
+                        ) : (
+                          <div><dt className="inline text-muted">Renovação prevista: </dt><dd className="inline text-text">{formatCycleDate(subscription.next_billing_date) || 'Não informada'}</dd></div>
+                        )}
+                      </dl>
+                    </td>
                     <td><span className={`badge ${meta.cls}`}>{meta.label}</span></td>
                     <td>
                       <div className="flex flex-wrap gap-2">

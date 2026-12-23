@@ -3,7 +3,7 @@
   "policy": "frontend-supabase-compat-ratchet",
   "generated_from": "src/**/*.{js,jsx,ts,tsx}",
   "totals": {
-    "from": 202,
+    "from": 201,
     "rpc": 11
   },
   "files": {
@@ -104,7 +104,7 @@
       "rpc": 0
     },
     "src/shared/hooks/useSales.js": {
-      "from": 13,
+      "from": 12,
       "rpc": 1
     },
     "src/shared/pages/AiLabPage.jsx": {

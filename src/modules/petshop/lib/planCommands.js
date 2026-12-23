@@ -40,8 +40,8 @@ export function loadPlansCommand({ tenantId, moduleId = 'petshop' }) {
     .then((result) => result.plans || [])
 }
 
-export function loadSubscriptionsCommand({ tenantId, moduleId = 'petshop' }) {
-  return nativeRequest('/petshop/subscriptions', { tenantId, moduleId, method: 'GET' })
+export function loadSubscriptionsCommand({ tenantId, moduleId = 'petshop', cycleDates = false }) {
+  return nativeRequest(cycleDates ? '/petshop/subscriptions?cycle_dates=1' : '/petshop/subscriptions', { tenantId, moduleId, method: 'GET' })
     .then((result) => result.subscriptions || [])
 }
 

@@ -125,7 +125,7 @@ export default function DashboardPage({ setPage }) {
 
   const { getCriticalStock } = useProducts()
   const { load, appointments, todayStats, serviceLabel, statusBadge } = useAppointments()
-  const { loadMetrics, getDailyStats } = useSales()
+  const { getDailyStats } = useSales()
   const { loadSessions, sessions } = useChat()
   const { getChatResolutionMetrics } = useAnalytics()
 
@@ -144,7 +144,6 @@ export default function DashboardPage({ setPage }) {
     setSecondaryLoading(true)
     try {
       await Promise.all([
-        loadMetrics(),
         getCriticalStock().then(setCritical),
         getChatResolutionMetrics().then(setChatQuality),
       ])
@@ -152,7 +151,7 @@ export default function DashboardPage({ setPage }) {
       secondaryInFlightRef.current = false
       setSecondaryLoading(false)
     }
-  }, [loadMetrics, getCriticalStock, getChatResolutionMetrics])
+  }, [getCriticalStock, getChatResolutionMetrics])
 
   const scheduleSecondaryContent = useCallback(() => {
     if (document.hidden) return

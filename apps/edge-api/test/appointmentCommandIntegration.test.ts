@@ -288,7 +288,7 @@ describe('appointment command policy in workerd', () => {
       const otherPetId = `other-pet-${suffix}`
       const otherAppointmentId = `other-visit-${suffix}`
       await db.batch([
-        db.prepare("INSERT INTO pets(tenant_id,module_id,id,client_id,name,species,status,created_at_ms,updated_at_ms) VALUES(?1,'petshop',?2,?3,'Outro pet','dog','active',?4,?4)")
+        db.prepare("INSERT INTO pets(tenant_id,module_id,id,client_id,name,species,weight_kg,status,created_at_ms,updated_at_ms) VALUES(?1,'petshop',?2,?3,'Outro pet','dog',8,'active',?4,?4)")
           .bind(tenantId, otherPetId, clientId, now),
         db.prepare("INSERT INTO appointments(tenant_id,module_id,id,client_id,pet_id,scheduled_at_ms,duration_min,service_group,status,source,created_at_ms,updated_at_ms) VALUES(?1,'petshop',?2,?3,?4,?5,50,'banho_tosa','scheduled','manual',?6,?6)")
           .bind(tenantId, otherAppointmentId, clientId, otherPetId, Date.parse('2026-10-23T13:00:00.000Z'), now),
@@ -320,6 +320,18 @@ describe('appointment command policy in workerd', () => {
       await expect(otherPetLatest?.json()).resolves.toEqual({
         appointments: [expect.objectContaining({ id: otherAppointmentId, pet_id: otherPetId })],
       })
+      // Exercise the native PATCH and persisted readback, not just modal state.
+      const reassign = (body: Record<string, unknown>) => handlePetshopAppointmentsApiRequest(new Request(
+        `https://edge.test/api/petshop/appointments/${firstBody.data.appointment_id}`, {
+          method: 'PATCH', headers: { 'content-type': 'application/json', cookie, 'x-tenant-id': tenantId, 'x-module-id': 'petshop' },
+          body: JSON.stringify(body),
+        }), bindings())
+      const samePet = await reassign({ pet_id: petId })
+      expect(await samePet!.json()).toMatchObject({ appointment: { pet_id: petId, notes: 'Horario alterado pelo cliente' } })
+      const differentPet = await reassign({ pet_id: otherPetId })
+      expect(await differentPet!.json()).toMatchObject({ appointment: { pet_id: otherPetId, notes: null } })
+      const returned = await reassign({ pet_id: petId, notes: 'Somente da nova seleção' })
+      expect(await returned!.json()).toMatchObject({ appointment: { pet_id: petId, notes: 'Somente da nova seleção' } })
       await db.batch([
         db.prepare("DELETE FROM appointments WHERE tenant_id=?1 AND module_id='petshop' AND id=?2").bind(tenantId, otherAppointmentId),
         db.prepare("DELETE FROM pets WHERE tenant_id=?1 AND module_id='petshop' AND id=?2").bind(tenantId, otherPetId),

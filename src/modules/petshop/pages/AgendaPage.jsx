@@ -1,7 +1,7 @@
 import { useDeferredValue, useMemo, useRef, useState, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Calendar, CalendarPlus, Plus, Search, ChevronLeft, ChevronRight,
+  Calendar, CalendarPlus, Plus, Search,
   Clock, X, Check, AlertCircle, RefreshCw, Trash2, Edit2, Receipt,
   Scissors, Droplets, Stethoscope, Syringe, PawPrint, ClipboardList,
   CheckCircle, Zap, PartyPopper, XCircle, Play, MapPin, Bike, Wallet
@@ -52,6 +52,7 @@ import {
 import { normalizeTransportOptions } from './agendaOperationalCore'
 import { appointmentCheckoutTotals, appointmentNeedsPayment } from './appointmentCheckoutFlow'
 import { AgendaBillingLabel } from '../components/AgendaBillingLabel'
+import { AgendaDateNavigator } from '../components/AgendaDateNavigator'
 import { AgendaStaffControls } from '../components/AgendaStaffControls'
 import { appointmentPackagePresentation } from '../lib/appointmentBillingPresentation'
 import { appointmentRequiresGroomingMachineNumber } from '../lib/groomingMachinePolicy'
@@ -415,7 +416,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
   const deliveryStaffOptions = normalizeDeliveryStaff(deliveryStaff).filter((person) => person.active)
 
   const [form, setForm] = useState({
-    pet_id: isEdit ? appt.pets?.id || appt.client_id || '' : appt?.pet_id || '',
+    pet_id: isEdit ? appt.pets?.id || appt.pet_id || appt.client_id || '' : appt?.pet_id || '',
     pet_search: '',
     service_codes: initialServiceCodes,
     date: hasValidScheduledDate ? isoDate(scheduledDate) : defaultDate,
@@ -424,6 +425,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
       : defaultTime,
     status: isEdit ? appt.status || 'agendado' : 'agendado',
     notes: isEdit ? appt.notes || '' : '',
+    notesFromProfile: !isEdit,
     responsible_staff_key: repeating
       ? staffOptions.find((person) => person.key === appt.responsible_staff_key)?.key || ''
       : appt.responsible_staff_key || '',
@@ -450,7 +452,6 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
   const clientSearchRef = useRef(null)
   const servicePickerRef = useRef(null)
   const serviceSearchRef = useRef(null)
-  const petNotesDefaultRef = useRef(isEdit ? String(appt?.notes || '') : '')
 
   const set = (key, value) => setForm((current) => ({ ...current, [key]: value }))
   const petSearch = (form.pet_search || '').trim()
@@ -529,17 +530,12 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
     || (appt?.pets?.id === form.pet_id ? appt.pets : null)
   ), [selectedClient, pets, form.pet_id, appt?.pets])
   useEffect(() => {
-    if (isEdit) return
-    const petNotes = String(selectedPet?.notes || '').trim()
-    setForm((current) => {
-      const currentNotes = String(current.notes || '')
-      const previousDefault = petNotesDefaultRef.current
-      petNotesDefaultRef.current = petNotes
-      if (currentNotes && currentNotes !== previousDefault) return current
-      if (currentNotes === petNotes) return current
-      return { ...current, notes: petNotes }
-    })
-  }, [isEdit, selectedPet?.id, selectedPet?.notes])
+    if (!selectedPet?.id) return
+    const petNotes = String(selectedPet.notes || '').trim()
+    setForm((current) => current.notesFromProfile && current.pet_id === selectedPet.id && current.notes !== petNotes
+      ? { ...current, notes: petNotes }
+      : current)
+  }, [selectedPet?.id, selectedPet?.notes])
 
   const selectedTutorPets = useMemo(() => {
     if (!form.pet_id) return []
@@ -599,6 +595,12 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
     setForm((current) => {
       const next = { ...current, pet_id: pet.id, pet_search: '' }
       if (current.pet_id === pet.id) return next
+      // Reassign the note together with the pet, never after a separate render/save.
+      // Keep text entered before the first pick; it was not tied to another pet.
+      if (current.pet_id || current.notesFromProfile) {
+        next.notes = String(pet.notes || '').trim()
+        next.notesFromProfile = true
+      }
       if (isEdit) return isMotodogTransportMode(current.transport_mode)
         ? { ...next, ...fillMotodogFromClient(current, pet, { overwrite: true }) }
         : next
@@ -1130,9 +1132,12 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
                 className="inp h-24 resize-none p-4"
                 placeholder="Ex: alergias, comportamento ou observacoes importantes..."
                 value={form.notes}
-                onChange={(event) => set('notes', event.target.value)}
+                onChange={(event) => {
+                  const notes = event.target.value
+                  setForm((current) => ({ ...current, notes, notesFromProfile: false }))
+                }}
               />
-              {selectedPet?.notes && <p className="mt-2 text-xs text-muted">Pré-preenchido com as observações do pet. Você pode complementar sem alterar o cadastro permanente.</p>}
+              {form.notesFromProfile && selectedPet?.notes && <p className="mt-2 text-xs text-muted">Pré-preenchido com as observações do pet. Você pode complementar sem alterar o cadastro permanente.</p>}
             </div>
 
             {isEdit && repeatNotice && <p role="status" className="text-sm text-muted">{repeatNotice}</p>}
@@ -1614,7 +1619,7 @@ export function AgendaTimelineView({
   )
 }
 
-export default function AgendaPage({ setPage, onOpenPayment, agendaPeriod: controlledAgendaPeriod, onAgendaPeriodChange, onRefresh }) {
+export default function AgendaPage({ setPage, onOpenPayment, selectedDate: controlledDate, onSelectDate, agendaPeriod: controlledAgendaPeriod, onAgendaPeriodChange, onRefresh }) {
   const { appointments, loading, load, create, update, updateStatus, remove, serviceLabel: legacyServiceLabel, statusBadge } =
     useAppointments()
   const { clients: pets, load: loadPets, search: searchPets } = useClients({ syncPetshopDirectory: true })
@@ -1624,7 +1629,9 @@ export default function AgendaPage({ setPage, onOpenPayment, agendaPeriod: contr
   const currentTenant = useRef(activeTenantId)
   currentTenant.current = activeTenantId
 
-  const [selectedDate, setSelectedDate] = useState(new Date())
+  const [localDate, setLocalDate] = useState(() => new Date())
+  const selectedDate = controlledDate ?? localDate
+  const setSelectedDate = onSelectDate ?? setLocalDate
   const [modal, setModal]           = useState(null)   // null | {} | {appt}
   const [receipt, setReceipt]       = useState(null) // appt to print
   const [repeatNotice, setRepeatNotice] = useState(null)
@@ -1678,18 +1685,14 @@ export default function AgendaPage({ setPage, onOpenPayment, agendaPeriod: contr
     loadSubscriptions().then((items) => setSubscriptions(items || [])).catch((err) => console.warn('Falha ao carregar assinaturas:', err))
   }, [loadPets, loadPetshopServices, loadSubscriptions])
 
+  // Selecting another day inside the displayed week changes the highlight,
+  // not the requested range. Keep the network effect keyed by that range.
+  const requestStart = isoDate(view === 'agenda' ? agendaStart : selectedDate)
+  const requestEnd = isoDate(view === 'agenda' ? agendaEnd : selectedDate)
   useEffect(() => {
-    if (view === 'agenda') {
-      load({
-        startDate: isoDate(agendaStart),
-        endDate: isoDate(agendaEnd),
-        status: filterStatus || undefined,
-      })
-      return
-    }
-
-    load({ date: isoDate(selectedDate), status: filterStatus || undefined })
-  }, [selectedDate, filterStatus, view, agendaPeriod, weekStart, weekEnd, load])
+    const range = view === 'agenda' ? { startDate: requestStart, endDate: requestEnd } : { date: requestStart }
+    load({ ...range, status: filterStatus || undefined })
+  }, [filterStatus, view, requestStart, requestEnd, load])
 
   const tabbedAppointments = appointments.filter((appointment) =>
     getAppointmentServiceGroup(appointment, agendaServices) === activeAgendaTab
@@ -1841,7 +1844,7 @@ export default function AgendaPage({ setPage, onOpenPayment, agendaPeriod: contr
         </div>
         <div className="flex flex-wrap gap-2 yuisync-agenda-header-actions">
           <button type="button" onClick={() => setPage?.('pets')} className="btn btn-secondary"><PawPrint size={15}/> Clientes & Pets</button>
-          <button onClick={() => setModal({ serviceGroup: activeAgendaTab })} className="btn btn-primary">
+          <button onClick={() => setModal({ serviceGroup: activeAgendaTab, date: isoDate(selectedDate) })} className="btn btn-primary">
             <Plus size={16}/> Novo Agendamento
           </button>
         </div>
@@ -1891,22 +1894,7 @@ export default function AgendaPage({ setPage, onOpenPayment, agendaPeriod: contr
       {/* Controls */}
       <div className="flex flex-wrap items-center gap-3 yuisync-agenda-controls">
         {/* Date Navigator */}
-        <Card className="flex items-center gap-1 p-1 yuisync-agenda-date-nav">
-          <button aria-label="Dia anterior" title="Dia anterior" onClick={() => setSelectedDate(d => addDays(d,-1))}
-            className="btn btn-ghost btn-sm btn-icon">
-            <ChevronLeft size={15}/>
-          </button>
-          <button onClick={() => setSelectedDate(new Date())}
-            className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors ${
-              isToday ? 'text-[var(--primary)] bg-[var(--primary-bg-light)]' : 'text-muted hover:text-text'
-            }`}>
-            {selectedDate.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}
-          </button>
-          <button aria-label="Próximo dia" title="Próximo dia" onClick={() => setSelectedDate(d => addDays(d,1))}
-            className="btn btn-ghost btn-sm btn-icon">
-            <ChevronRight size={15}/>
-          </button>
-        </Card>
+        <AgendaDateNavigator selectedDate={selectedDate} onSelectDate={setSelectedDate} isToday={isToday} />
 
         {/* Search */}
         <div className="relative flex-1 min-w-[200px] yuisync-agenda-search">
@@ -1973,7 +1961,7 @@ export default function AgendaPage({ setPage, onOpenPayment, agendaPeriod: contr
               {filterStatus || search ? 'Tente remover os filtros' : 'Clique em "+ Novo Agendamento" para começar'}
             </p>
           </div>
-          <button onClick={() => setModal({ serviceGroup: activeAgendaTab })} className="btn btn-primary">
+          <button onClick={() => setModal({ serviceGroup: activeAgendaTab, date: isoDate(selectedDate) })} className="btn btn-primary">
             <Plus size={15}/> Novo Agendamento
           </button>
         </div>
