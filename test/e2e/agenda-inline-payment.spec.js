@@ -24,6 +24,7 @@ for (const service of [
       await page.reload()
     }
     await page.getByRole('button', { name: /^Agendar as 08:00/ }).first().click()
+    await page.getByLabel('Buscar cliente ou pet').fill('Martins')
     await page.getByRole('option', { name: /L.via Martins/i }).click()
     await page.getByLabel('Buscar servico para adicionar').fill(service.label)
     await page.getByRole('option', { name: new RegExp(service.label, 'i') }).click()

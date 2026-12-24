@@ -132,6 +132,7 @@ test('Agenda hospedada persiste criacao, edicao, responsavel, concorrencia, drag
   await page.getByRole('button', { name: /^Agendar as 08:00/ }).first().click()
   await expect(page.getByRole('heading', { name: 'Novo Agendamento' })).toBeVisible()
 
+  await page.getByLabel('Buscar cliente ou pet').fill(fixture.tutorName)
   await page.getByRole('option', { name: new RegExp(fixture.tutorName, 'i') }).click()
   const serviceSearch = page.getByLabel('Buscar servico para adicionar')
   await serviceSearch.fill(fixture.serviceName)
