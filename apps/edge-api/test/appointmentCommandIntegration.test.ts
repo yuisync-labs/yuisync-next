@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers'
 import { hash } from 'bcryptjs'
 import { describe, expect, it } from 'vitest'
 
-import { handleBetterAuthRequest } from '../src/auth/betterAuthRuntime'
+import { getBetterAuthSession, handleBetterAuthRequest } from '../src/auth/betterAuthRuntime'
 import { handleCompatApiRequest } from '../src/compatApi'
 import { handlePetshopAppointmentsApiRequest } from '../src/petshopAppointmentsApi'
 import { handlePetshopServicesApiRequest } from '../src/petshopServicesApi'
@@ -131,6 +131,28 @@ describe('appointment command policy in workerd', () => {
       expect(first.status).toBe(200)
       expect(firstBody.data.idempotent).toBe(false)
       expect(firstBody.data.appointment_id).toBeTruthy()
+
+      // A valid cookie may not bypass an explicitly rejected incoming session.
+      // A successful retry must return the canonical appointment without rebooking.
+      const nativeMutation = (method: 'POST' | 'PATCH', value: Record<string, unknown>, id?: string) =>
+        new Request('https://edge.test/api/petshop/appointments' + (id ? '/' + id : ''), {
+          method, headers: { 'content-type': 'application/json', cookie, 'x-tenant-id': tenantId, 'x-module-id': 'petshop' },
+          body: JSON.stringify(value),
+        })
+      expect((await handlePetshopAppointmentsApiRequest(nativeMutation('POST', basePayload), bindings(), async () => null))?.status).toBe(401)
+      expect((await handlePetshopAppointmentsApiRequest(nativeMutation('PATCH', { notes: 'must not persist' }, firstBody.data.appointment_id), bindings(), async () => null))?.status).toBe(401)
+      const replayRequest = nativeMutation('POST', basePayload)
+      const sessionPromise = getBetterAuthSession(replayRequest, bindings())
+      let scopeQueries = 0
+      const replayNative = await handlePetshopAppointmentsApiRequest(replayRequest, bindings(), () => {
+        scopeQueries += 1
+        return sessionPromise
+      })
+      expect(replayNative?.status).toBe(200)
+      expect(scopeQueries).toBe(2) // mutation + authorized canonical readback
+      await expect(replayNative?.json()).resolves.toMatchObject({ appointment: {
+        id: firstBody.data.appointment_id, pet_id: petId, price: 55, notes: null,
+      } })
 
       const nativeRead = await handlePetshopAppointmentsApiRequest(new Request(
         'https://edge.test/api/petshop/appointments?start=2026-10-15T00%3A00%3A00-03%3A00&end=2026-10-15T23%3A59%3A59-03%3A00',

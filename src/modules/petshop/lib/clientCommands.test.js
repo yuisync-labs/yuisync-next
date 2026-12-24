@@ -31,3 +31,19 @@ it('não apresenta um total parcial como completo quando uma página falha ou re
   await expect(listClientPetsCommand({ tenantId: 'tenant', allPages: true })).rejects.toThrow('carregar todos')
   expect(fetch).toHaveBeenCalledTimes(4)
 })
+
+it('notifies one partial page before the final deferred page and never truncates the authoritative result', async () => {
+  let finish
+  const first=Array.from({length:1000}, (_,i)=>({id:String(i),pet_name:'A'}))
+  const fetch=vi.fn().mockResolvedValueOnce(Response.json({clients:first,next_cursor:'p999'})).mockImplementationOnce(()=>new Promise(r=>{finish=r}))
+  vi.stubGlobal('fetch',fetch)
+  let complete=false
+  const onFirstPage=vi.fn()
+  const p=listClientPetsCommand({tenantId:'test',allPages:true},{onFirstPage}).then(result=>{complete=true;return result})
+  await vi.waitFor(()=>expect(fetch).toHaveBeenCalledTimes(2))
+  expect(complete).toBe(false)
+  expect(onFirstPage).toHaveBeenCalledExactlyOnceWith(first)
+  finish(Response.json({clients:[{id:'last'}]}))
+  expect(await p).toHaveLength(1001)
+  expect(onFirstPage).toHaveBeenCalledTimes(1)
+})

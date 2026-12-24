@@ -19,6 +19,32 @@ const BASE_SELECT = 'id, module_id, type, name, document, phone, email, address,
 const CLIENT_PAGE_SIZE = 1000
 const EMPTY_CLIENTS = []
 const petshopClientListeners = new Set()
+const directoryReaders = new WeakMap()
+
+// Share a first-page notification only for the exact same in-flight scoped
+// promise. No list is retained across logout, permission change or remount.
+function readDirectoryPages(pool, args, onFirstPage) {
+  let pending
+  pending = readOnceWhilePending(pool, args, () => listClientPetsCommand(args, {
+    onFirstPage: rows => {
+      const slot = directoryReaders.get(pending)
+      if (!slot) return
+      slot.preview = rows
+      for (const listener of slot.listeners) listener(rows)
+    },
+  }))
+  let slot = directoryReaders.get(pending)
+  if (!slot) {
+    slot = { listeners: new Set(), preview: null }
+    directoryReaders.set(pending, slot)
+    pending.then(() => directoryReaders.delete(pending), () => directoryReaders.delete(pending))
+  }
+  if (onFirstPage) {
+    slot.listeners.add(onFirstPage)
+    if (slot.preview) onFirstPage(slot.preview)
+  }
+  return pending
+}
 const TUTOR_FIELDS = [
   'owner_name', 'owner_cpf', 'phone', 'email', 'tutor_birth_date', 'owner_address',
   'address_number', 'address_complement', 'address_reference', 'owner_neighborhood',
@@ -207,6 +233,7 @@ async function syncPetRecord(client, moduleId) {
 
 export function useClients({ syncPetshopDirectory = false } = {}) {
   const [directory, setDirectory] = useState(null)
+  const [readyScope, setReadyScope] = useState(null)
   const [loading, setLoading]   = useState(false)
   const [error, setError]       = useState(null)
   const { activeModuleId }      = useModuleCtx()
@@ -216,12 +243,14 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
   const activeScope = useRef(scope)
   const pendingLoad = useRef(null)
   const fullDirectory = useRef(null)
+  const directoryIsComplete = useRef(null)
   const clients = directory?.scope === scope ? directory.clients : EMPTY_CLIENTS
 
   useLayoutEffect(() => {
     const releasePool = retainReadPool(scope.pool)
     activeScope.current = scope
     setDirectory(null)
+    setReadyScope(null)
     setLoading(false)
     setError(null)
     return () => {
@@ -229,6 +258,7 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
       activeScope.current = null
       pendingLoad.current = null
       fullDirectory.current = null
+      directoryIsComplete.current = null
     }
   }, [scope])
 
@@ -266,10 +296,19 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
           search: sanitizeSearch(search),
           allPages: true,
         }
-        const rows = await readOnceWhilePending(scope.pool, args, () => listClientPetsCommand(args))
+        const rows = await readDirectoryPages(scope.pool, args, confirmDirectory ? partial => {
+          if (activeScope.current !== scope || pendingLoad.current !== loadRequest) return
+          // A manual refresh must not shrink an already complete list.
+          if (directoryIsComplete.current === scope) return
+          setClients(loadRequest.changes.reduce(applyPetshopClientChange, partial))
+        } : null)
         if (pendingLoad.current === loadRequest) {
           setClients(loadRequest.changes.reduce(applyPetshopClientChange, rows))
-          if (confirmDirectory) return true
+          if (confirmDirectory) {
+            directoryIsComplete.current = scope
+            setReadyScope(scope)
+            return true
+          }
         }
         return
       }
@@ -298,6 +337,8 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
       if (pendingLoad.current === loadRequest) {
         if ([401,403].includes(e?.status)) {
           scope.pool?.clear()
+          directoryIsComplete.current = null
+          setReadyScope(null)
           fullDirectory.current = null
           setDirectory(null)
         }
@@ -479,5 +520,5 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
     return months < 12 ? `${months}m` : `${Math.floor(months/12)}a`
   }
 
-  return { clients, loading, error, load, ensureDirectory, search, getById, create, update, remove, removeTutor, speciesIcon, age }
+  return { clients, directoryReady: readyScope === scope, loading, error, load, ensureDirectory, search, getById, create, update, remove, removeTutor, speciesIcon, age }
 }

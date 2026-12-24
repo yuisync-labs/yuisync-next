@@ -65,7 +65,7 @@ async function request(path, { tenantId, moduleId = 'petshop', method = 'GET', b
   return payload
 }
 
-export async function listClientPetsCommand({ tenantId, moduleId = 'petshop', search = '', limit = 1000, allPages = false }) {
+export async function listClientPetsCommand({ tenantId, moduleId = 'petshop', search = '', limit = 1000, allPages = false }, { onFirstPage } = {}) {
   const params = new URLSearchParams({ limit: String(limit) })
   if (search) params.set('search', search)
   if (allPages) params.set('paginate', '1')
@@ -78,6 +78,9 @@ export async function listClientPetsCommand({ tenantId, moduleId = 'petshop', se
     if (!Array.isArray(payload.clients)) throw new Error('Não foi possível carregar todos os cadastros. Atualize a lista.')
     for (const client of payload.clients) clients.set(client.id, client)
     cursor = allPages ? payload.next_cursor : null
+    // Early results are explicitly partial. The final promise is always the
+    // complete directory, independently sorted; never mark this preview fresh.
+    if (allPages && cursor && cursors.size === 0 && typeof onFirstPage === 'function') onFirstPage([...clients.values()])
     if (cursor && cursors.has(cursor)) throw new Error('Não foi possível carregar todos os cadastros. Atualize a lista.')
     if (cursor) cursors.add(cursor)
   } while (cursor)

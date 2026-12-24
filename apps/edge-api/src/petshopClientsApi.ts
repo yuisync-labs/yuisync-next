@@ -125,7 +125,14 @@ async function listClients(request: Request, bindings: Bindings, petId?: string)
   // key, avoiding a repeated scan of every tutor for each page.
   const select = paginated ? CLIENT_PET_SELECT.replace('FROM pets p JOIN clients c',
     'FROM pets p INDEXED BY sqlite_autoindex_pets_1 CROSS JOIN clients c INDEXED BY sqlite_autoindex_clients_1') : CLIENT_PET_SELECT
-  const result = await bindings.DB!.prepare(`${select}
+  // Exact pet lookup must use the full primary key. Do not plan an
+  // optional-OR directory scan and tutor-name sort for one known pet.
+  const byId = petId ? bindings.DB!.prepare(`${CLIENT_PET_SELECT}
+    WHERE p.tenant_id=?1 AND p.module_id=?2 AND p.id=?3 AND p.status='active' AND c.status='active'
+      AND (?4 IS NULL OR lower(c.name) LIKE ?4 OR lower(COALESCE(c.phone,'')) LIKE ?4
+        OR lower(COALESCE(c.email,'')) LIKE ?4 OR lower(p.name) LIKE ?4 OR lower(COALESCE(p.breed,'')) LIKE ?4)
+    LIMIT 1`).bind(scope.tenantId, scope.moduleId, petId, like) : null
+  const result = byId ? await byId.all<ClientPetRow>() : await bindings.DB!.prepare(`${select}
     WHERE p.tenant_id=?1 AND p.module_id=?2 AND p.status='active' AND c.status='active'
       AND (?3 IS NULL OR p.id=?3)
       AND (?4 IS NULL OR lower(c.name) LIKE ?4 OR lower(COALESCE(c.phone,'')) LIKE ?4

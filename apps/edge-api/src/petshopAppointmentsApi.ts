@@ -319,8 +319,10 @@ async function normalizeAppointmentParty(bindings: Bindings, scope: Scope, paylo
   return { ...payload, pet_id: pet.id, client_id: pet.client_id }
 }
 
-async function mutateAppointment(request: Request, bindings: Bindings, appointmentId?: string): Promise<Response> {
-  const resolved = await resolveScope(request, bindings)
+async function mutateAppointment(request: Request, bindings: Bindings, appointmentId: string | undefined, getSession: typeof getBetterAuthSession): Promise<Response> {
+  // Reuse only the session promise for this incoming request. Each authorization
+  // still checks the active principal, tenant membership and module permission.
+  const resolved = await resolveScope(request, bindings, getSession)
   if (resolved.error) return resolved.error
   const scope = resolved.scope!
   let body: JsonRecord
@@ -348,7 +350,7 @@ async function mutateAppointment(request: Request, bindings: Bindings, appointme
   const readRequest = new Request(new URL(`/api/petshop/appointments/${encodeURIComponent(id)}`, request.url), {
     headers: request.headers,
   })
-  return readAppointments(readRequest, bindings, id)
+  return readAppointments(readRequest, bindings, id, getSession)
 }
 
 async function removeAppointment(request: Request, bindings: Bindings, appointmentId: string): Promise<Response> {
@@ -376,8 +378,8 @@ export async function handlePetshopAppointmentsApiRequest(request: Request, bind
   const appointmentId = match ? decodeURIComponent(match[1]) : undefined
   if (appointmentId && !ID.test(appointmentId)) return json({ code: 'INVALID_APPOINTMENT' }, 400)
   if (request.method === 'GET') return readAppointments(request, bindings, appointmentId, getSession)
-  if (request.method === 'POST' && collection) return mutateAppointment(request, bindings)
-  if (request.method === 'PATCH' && appointmentId) return mutateAppointment(request, bindings, appointmentId)
+  if (request.method === 'POST' && collection) return mutateAppointment(request, bindings, undefined, getSession)
+  if (request.method === 'PATCH' && appointmentId) return mutateAppointment(request, bindings, appointmentId, getSession)
   if (request.method === 'DELETE' && appointmentId) return removeAppointment(request, bindings, appointmentId)
   return json({ code: 'METHOD_NOT_ALLOWED' }, 405, { allow: collection ? 'GET, POST' : 'GET, PATCH, DELETE' })
 }
