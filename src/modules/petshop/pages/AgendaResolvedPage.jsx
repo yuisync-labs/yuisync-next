@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import AgendaPage from './AgendaPage'
+import AgendaNotice from './AgendaNotice'
 import { createPortal, flushSync } from 'react-dom'
 import { Check, Clock3, Printer, X } from 'lucide-react'
 import { useModalDialog } from '../../../components/ui/useModalDialog'
@@ -20,7 +21,7 @@ import {
   slotTimeFromAria,
   transportFeeForMode,
 } from './agendaOperationalCore'
-import { appointmentCheckoutTotals } from './appointmentCheckoutFlow'
+import { appointmentCheckoutTotals, completedWithPackage, PACKAGE_COMPLETION_NOTICE } from './appointmentCheckoutFlow'
 import AgendaPaymentDialog from './AgendaPaymentDialog'
 import { createAgendaDragGeometry, chooseAgendaSlot, agendaScrollStep } from './agendaDragGeometry'
 import { agendaMutationScope, indexAgendaCards } from './agendaDomWork'
@@ -132,6 +133,8 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
   // outside that effect, private to this shop/date, until an explicit refresh.
   const reloadBudget = useMemo(() => ({ attempts: 0, pending: false }), [activeTenantId, selectedDate, agendaPeriod, refreshVersion])
   const [notice, setNotice] = useState('')
+  const currentTenant = useRef(activeTenantId)
+  currentTenant.current = activeTenantId
   const openOptions = useRef(null)
   const completingRef = useRef(false)
   const [completingId, setCompletingId] = useState('')
@@ -219,11 +222,17 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
     setNotice('Concluindo atendimento…')
     try {
       const updated = await updateStatus(appointmentId, 'concluido')
+      if (currentTenant.current !== activeTenantId || (updated?.tenant_id && updated.tenant_id !== activeTenantId)) return
       if (!updated) { setNotice(''); return }
+      if (updated.reconciliationPending) {
+        setNotice('')
+        onOpenPayment(updated, { reconciled: false })
+        return
+      }
       const totals = appointmentCheckoutTotals(updated, transportOptions)
       if (totals.total <= 0.005) {
-        printAppointment(updated)
-        setNotice('Atendimento coberto pelo pacote. Nenhuma nova venda foi criada.')
+        if (completedWithPackage(updated, totals)) setNotice(PACKAGE_COMPLETION_NOTICE)
+        else printAppointment(updated) // free standalone: preserve the existing receipt action
         return
       }
       setNotice('')
@@ -234,7 +243,7 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
       completingRef.current = false
       setCompletingId('')
     }
-  }, [printAppointment, onOpenPayment, transportOptions, updateStatus])
+  }, [activeTenantId, printAppointment, onOpenPayment, transportOptions, updateStatus])
 
   const cancelAppointment = useCallback(async (appointmentId) => {
     setNotice('')
@@ -774,16 +783,8 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
     <CompactOptionsHost ref={openOptions} appointments={operationalAppointments} scope={pendingMoves}
       serviceLabel={serviceLabel} statusBadge={statusBadge} transportOptions={transportOptions}
       busy={Boolean(completingId)}/>
-    {notice && (
-    <button
-      type="button"
-      onClick={() => setNotice('')}
-      className="fixed right-5 top-5 z-[100] max-w-sm rounded-xl border border-amber-300/25 bg-surface px-4 py-3 text-left text-sm font-semibold text-text shadow-2xl"
-      title="Fechar aviso"
-    >
-      {notice}
-    </button>
-  )}</>
+    <AgendaNotice text={notice} onDismiss={() => setNotice('')}/>
+  </>
 }
 
 export default function AgendaResolvedPage({ setPage }) {
