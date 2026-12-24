@@ -177,18 +177,21 @@ async function reserveBookingOperation(
   const moduleId = text(request.headers.get('x-module-id')).toLowerCase()
   const now = Date.now()
 
-  await env.DB.prepare(`
-    INSERT OR IGNORE INTO appointment_command_registry(
-      tenant_id,module_id,operation_key,appointment_id,operation_fingerprint,status,created_at_ms,updated_at_ms
-    ) VALUES(?1,?2,?3,?4,?5,'reserved',?6,?6)
-  `).bind(tenantId, moduleId, operationKey, appointmentId, fingerprint, now).run()
-
-  const row = await env.DB.prepare(`
-    SELECT operation_key,appointment_id,operation_fingerprint,status
-    FROM appointment_command_registry
-    WHERE tenant_id=?1 AND module_id=?2 AND operation_key=?3
-    LIMIT 1
-  `).bind(tenantId, moduleId, operationKey).first<BookingRegistryRow>()
+  // Reserve and read the winning intent in the same transaction, including
+  // the INSERT OR IGNORE conflict path; verification below is unchanged.
+  const [, winning] = await env.DB.batch<BookingRegistryRow>([
+    env.DB.prepare(`
+      INSERT OR IGNORE INTO appointment_command_registry(
+        tenant_id,module_id,operation_key,appointment_id,operation_fingerprint,status,created_at_ms,updated_at_ms
+      ) VALUES(?1,?2,?3,?4,?5,'reserved',?6,?6)
+    `).bind(tenantId, moduleId, operationKey, appointmentId, fingerprint, now),
+    env.DB.prepare(`
+      SELECT operation_key,appointment_id,operation_fingerprint,status
+      FROM appointment_command_registry
+      WHERE tenant_id=?1 AND module_id=?2 AND operation_key=?3 LIMIT 1
+    `).bind(tenantId, moduleId, operationKey),
+  ])
+  const row = winning.results[0]
 
   if (!row) {
     return { error: Response.json({ code: 'IDEMPOTENCY_RESERVATION_FAILED' }, { status: 500 }) }
@@ -202,21 +205,6 @@ async function reserveBookingOperation(
     }
   }
   return { row }
-}
-
-async function completeBookingOperation(
-  request: Request,
-  env: CompatRuntimeBindings,
-  operationKey: string,
-): Promise<void> {
-  if (!env.DB) return
-  const tenantId = text(request.headers.get('x-tenant-id'))
-  const moduleId = text(request.headers.get('x-module-id')).toLowerCase()
-  await env.DB.prepare(`
-    UPDATE appointment_command_registry
-    SET status='completed',updated_at_ms=?4
-    WHERE tenant_id=?1 AND module_id=?2 AND operation_key=?3
-  `).bind(tenantId, moduleId, operationKey, Date.now()).run()
 }
 
 async function resolveServiceSnapshots(
@@ -368,6 +356,14 @@ async function persistOperationalSnapshots(
       ['dog', 'cat'].includes(text(item.species_target)) ? text(item.species_target) : null,
     ))
   })
+  // Publish the completed marker only with durable snapshots. A failed batch
+  // leaves the booking reserved so its existing deterministic ID can be repaired.
+  if (operationKey && operationFingerprint) {
+    statements.push(env.DB.prepare(`
+      UPDATE appointment_command_registry SET status='completed',updated_at_ms=?4
+      WHERE tenant_id=?1 AND module_id=?2 AND operation_key=?3
+    `).bind(tenantId,moduleId,operationKey,Date.now()))
+  }
   if (statements.length) await env.DB.batch(statements)
 }
 
@@ -477,7 +473,6 @@ async function handleBooking(
       intentHash,
       serviceItems,
     )
-    await completeBookingOperation(request, env, operationKey)
   } catch (error) {
     console.error('appointment.booking.snapshot_failed', {
       appointment_id: appointmentId,

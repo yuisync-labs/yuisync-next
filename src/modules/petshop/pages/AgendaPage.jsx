@@ -1,5 +1,6 @@
 import AgendaNotice from './AgendaNotice'
-import { memo, useId, useCallback, useDeferredValue, useMemo, useRef, useState, useEffect } from 'react'
+import { useAgendaPresentationScope } from './useAgendaPresentationScope'
+import { memo, useId, useCallback, useDeferredValue, useMemo, useRef, useState, useEffect, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Calendar, CalendarPlus, Plus, Search,
@@ -1776,6 +1777,7 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
   const { activeTenantId, storeSettings } = useAuthCtx()
   const currentTenant = useRef(activeTenantId)
   currentTenant.current = activeTenantId
+  const { scope: presentationScope, current: currentPresentationScope } = useAgendaPresentationScope()
 
   const [localDate, setLocalDate] = useState(() => new Date())
   const selectedDate = controlledDate ?? localDate
@@ -1785,12 +1787,13 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
   const [receipt, setReceipt]       = useState(null) // appt to print
   const [repeatNotice, setRepeatNotice] = useState(null)
   const repeatAttempt = useRef(0)
-  useEffect(() => {
+  useLayoutEffect(() => {
     setCompletionNotice('')
-    setModal(null) // never retain a previous tenant’s form or package balance
+    setModal(null) // no previous login's form or package balance after scope changes
+    setReceipt(null)
     setRepeatNotice(null)
     return () => { repeatAttempt.current += 1 }
-  }, [activeTenantId])
+  }, [presentationScope])
   const view = 'agenda'
   const [localAgendaPeriod, setLocalAgendaPeriod] = useState('day') // 'day' | 'week'
   const agendaPeriod = controlledAgendaPeriod ?? localAgendaPeriod
@@ -1809,7 +1812,7 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
   const transportOptions = useMemo(() => normalizeTransportOptions(storeSettings), [storeSettings])
   const needsPayment = useCallback((appointment) => appointmentNeedsPayment(appointment, transportOptions), [transportOptions])
   const handleCompletedAction = useCallback((appointment, options) => {
-    if (!appointment) return
+    if (!appointment || currentPresentationScope.current !== presentationScope || (appointment.tenant_id && appointment.tenant_id !== currentTenant.current)) return
     if (appointment.reconciliationPending) {
       onOpenPayment?.(appointment, { reconciled: false })
       return
@@ -1820,15 +1823,15 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
       return
     }
     onOpenPayment?.(appointment, options)
-  }, [onOpenPayment, transportOptions])
+  }, [onOpenPayment, transportOptions, presentationScope, currentPresentationScope])
   const handleAppointmentCompleted = useCallback((appointment, options) => {
-    if (!appointment || (appointment.tenant_id && appointment.tenant_id !== currentTenant.current)) return
+    if (!appointment || currentPresentationScope.current !== presentationScope || (appointment.tenant_id && appointment.tenant_id !== currentTenant.current)) return
     if (completedWithPackage(appointment, appointmentCheckoutTotals(appointment, transportOptions))) {
       setCompletionNotice(PACKAGE_COMPLETION_NOTICE)
       return
     }
     handleCompletedAction(appointment, options)
-  }, [handleCompletedAction, transportOptions])
+  }, [handleCompletedAction, transportOptions, presentationScope, currentPresentationScope])
   const serviceLabel = useCallback((value) => {
     if (value && typeof value === 'object') return appointmentServiceLabel(value, agendaServices)
     return serviceLabelFallback(value, agendaServices) || legacyServiceLabel(value)
@@ -2274,7 +2277,7 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
           directoryError={directoryError}
           appointments={appointments}
           slotCapacity={MANUAL_SLOT_CAPACITY}
-          onClose={() => { repeatAttempt.current += 1; setModal(null) }}
+          onClose={() => { if (currentPresentationScope.current === presentationScope) { repeatAttempt.current += 1; setModal(null) } }}
           onCreate={modal.repeatFrom ? createRepeat : create}
           onUpdate={update}
           onRepeat={activeTenantId ? openRepeat : undefined}

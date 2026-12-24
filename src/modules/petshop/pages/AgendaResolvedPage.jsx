@@ -1,12 +1,14 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import AgendaPage from './AgendaPage'
 import AgendaNotice from './AgendaNotice'
+import { useAgendaPresentationScope } from './useAgendaPresentationScope'
 import { createPortal, flushSync } from 'react-dom'
 import { Check, Clock3, Printer, X } from 'lucide-react'
 import { useModalDialog } from '../../../components/ui/useModalDialog'
 import { AgendaBillingLabel } from '../components/AgendaBillingLabel'
 import { appointmentTransportLabel } from '../lib/appointmentOperational'
 import { useAppointments } from '../../../shared/hooks/useAppointments'
+import { accessReadKey } from '../../../shared/hooks/scopedPendingRead'
 import { useAuthCtx } from '../../../context/AuthContext'
 import { fmtCurrency } from '../../../lib/supabase'
 import { receiptShell, writeAndPrint } from '../../../lib/agendaReceiptPrint'
@@ -28,6 +30,27 @@ import { agendaMutationScope, indexAgendaCards } from './agendaDomWork'
 import './AgendaResolvedPage.css'
 
 const NON_OPERATIONAL_STATUSES = new Set(['cancelado', 'no_show'])
+const RESOLVED_CARD = '[data-yuisync-appointment-id], .yuisync-resolved-card'
+const DRAG_TITLE = 'Arraste o card para mudar o horario'
+
+// Enhancements belong to the rendered card/scope, not to a single observer
+// installation. Reinstalling fresh event handlers must not destroy its toolbar.
+function clearCardEnhancement(card) {
+  card.querySelector('[data-yuisync-resolved-actions]')?.remove()
+  card.classList.remove('yuisync-resolved-card', 'is-movable')
+  card.removeAttribute('data-yuisync-appointment-id')
+  card.removeAttribute('data-yuisync-movable')
+  if (card.title === DRAG_TITLE) card.removeAttribute('title')
+  card.parentElement?.classList.remove('yuisync-resolved-outer')
+  for (const detail of card.querySelectorAll('.yuisync-resolved-detail-hidden, .yuisync-resolved-native-print-hidden')) {
+    detail.classList.remove('yuisync-resolved-detail-hidden', 'yuisync-resolved-native-print-hidden')
+  }
+}
+
+function clearAgendaEnhancements(root) {
+  root.querySelectorAll(RESOLVED_CARD).forEach(clearCardEnhancement)
+  root.querySelectorAll('[data-yuisync-resolved-actions], [data-yuisync-print-day]').forEach(node => node.remove())
+}
 
 const ICONS = {
   cancel: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>',
@@ -118,7 +141,8 @@ const CompactOptionsHost = forwardRef(function CompactOptionsHost({ appointments
 })
 
 function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, refreshVersion }) {
-  const { storeSettings, activeTenantId } = useAuthCtx()
+  const { storeSettings, activeTenantId, session, profile } = useAuthCtx()
+  const accessKey = accessReadKey('appointments', activeTenantId, 'petshop', profile)
   const {
     appointments,
     loading,
@@ -131,17 +155,18 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
   } = useAppointments()
   // The DOM observer is recreated after each response. Keep its retry budget
   // outside that effect, private to this shop/date, until an explicit refresh.
-  const reloadBudget = useMemo(() => ({ attempts: 0, pending: false }), [activeTenantId, selectedDate, agendaPeriod, refreshVersion])
+  const reloadBudget = useMemo(() => ({ attempts: 0, pending: false }), [accessKey, session, selectedDate, agendaPeriod, refreshVersion])
   const [notice, setNotice] = useState('')
   const currentTenant = useRef(activeTenantId)
   currentTenant.current = activeTenantId
+  const { scope: presentationScope, current: currentPresentationScope } = useAgendaPresentationScope()
   const openOptions = useRef(null)
   const completingRef = useRef(false)
   const [completingId, setCompletingId] = useState('')
   const dragRef = useRef(null)
   const lastDragAtRef = useRef(0)
   // Scoped to the shop/day. Do not let a late network response paint another schedule.
-  const pendingMoves = useMemo(() => new Map(), [activeTenantId, selectedDate, agendaPeriod])
+  const pendingMoves = useMemo(() => new Map(), [accessKey, session, selectedDate, agendaPeriod, presentationScope])
   useEffect(() => {
     setNotice('')
     return () => {
@@ -153,6 +178,7 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
 
   const operationalAppointments = useMemo(() => (
     (appointments || [])
+      .filter((appointment) => !appointment.tenant_id || appointment.tenant_id === activeTenantId)
       .filter((appointment) => !NON_OPERATIONAL_STATUSES.has(appointment.status))
       .filter((appointment) => localDateKey(appointment.scheduled_at) === selectedDate)
       .sort((left, right) => {
@@ -160,7 +186,7 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
         const rightFinished = right.status === 'concluido' ? 1 : 0
         return (leftFinished - rightFinished) || (new Date(left.scheduled_at) - new Date(right.scheduled_at))
       })
-  ), [appointments, selectedDate])
+  ), [appointments, selectedDate, activeTenantId])
 
   useEffect(() => {
     if (agendaPeriod === 'day') void load({ date: selectedDate })
@@ -222,7 +248,7 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
     setNotice('Concluindo atendimento…')
     try {
       const updated = await updateStatus(appointmentId, 'concluido')
-      if (currentTenant.current !== activeTenantId || (updated?.tenant_id && updated.tenant_id !== activeTenantId)) return
+      if (currentPresentationScope.current !== presentationScope || currentTenant.current !== activeTenantId || (updated?.tenant_id && updated.tenant_id !== activeTenantId)) return
       if (!updated) { setNotice(''); return }
       if (updated.reconciliationPending) {
         setNotice('')
@@ -238,12 +264,12 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
       setNotice('')
       onOpenPayment(updated, { reconciled: true })
     } catch (error) {
-      setNotice(error?.message || 'Nao foi possivel concluir o agendamento.')
+      if (currentPresentationScope.current === presentationScope) setNotice(error?.message || 'Nao foi possivel concluir o agendamento.')
     } finally {
       completingRef.current = false
       setCompletingId('')
     }
-  }, [activeTenantId, printAppointment, onOpenPayment, transportOptions, updateStatus])
+  }, [activeTenantId, printAppointment, onOpenPayment, transportOptions, updateStatus, presentationScope, currentPresentationScope])
 
   const cancelAppointment = useCallback(async (appointmentId) => {
     setNotice('')
@@ -288,6 +314,12 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
         : 'Não foi possível confirmar a mudança. Confira a Agenda antes de tentar novamente.')
     }
   }, [operationalAppointments, selectedDate, update, pendingMoves])
+
+  useEffect(() => {
+    const pageRoot = document.querySelector('.page')
+    if (!pageRoot) return undefined
+    return () => clearAgendaEnhancements(pageRoot)
+  }, [pendingMoves])
 
   useEffect(() => {
     const pageRoot = document.querySelector('.page')
@@ -434,18 +466,20 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
         return text.includes('motodog') || text.includes('cliente traz e busca')
       })
       if (transportBlock) {
-        ;[...transportBlock.children].slice(1).forEach((detail) => detail.classList.add('yuisync-resolved-detail-hidden'))
-        transportBlock.style.marginTop = '3px'
+        ;[...transportBlock.children].slice(1).forEach((detail) => {
+          if (!detail.classList.contains('yuisync-resolved-detail-hidden')) detail.classList.add('yuisync-resolved-detail-hidden')
+        })
+        if (transportBlock.style.marginTop !== '3px') transportBlock.style.marginTop = '3px'
       }
 
       const responsible = [...trigger.querySelectorAll('p')]
         .find((element) => normalizeText(element.textContent).startsWith('resp.:'))
-      if (responsible) responsible.style.marginTop = '2px'
+      if (responsible && responsible.style.marginTop !== '2px') responsible.style.marginTop = '2px'
 
       card.querySelectorAll('button').forEach((button) => {
         if (button.closest('[data-yuisync-resolved-actions]')) return
         const label = normalizeText(`${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''}`)
-        if (label.includes('imprimir')) button.classList.add('yuisync-resolved-native-print-hidden')
+        if (label.includes('imprimir') && !button.classList.contains('yuisync-resolved-native-print-hidden')) button.classList.add('yuisync-resolved-native-print-hidden')
       })
     }
 
@@ -456,20 +490,11 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
       ${canComplete ? `<button type="button" data-yuisync-action="complete" ${completingRef.current ? 'disabled' : ''} class="yuisync-resolved-action is-complete" aria-label="Concluir agendamento" title="Concluir agendamento">${ICONS.check}</button>` : ''}
     `
 
-    const cleanupCards = () => {
-      pageRoot.querySelectorAll('[data-yuisync-resolved-actions]').forEach((node) => node.remove())
-      pageRoot.querySelectorAll('.yuisync-resolved-card').forEach((card) => {
-        card.classList.remove('yuisync-resolved-card', 'is-movable')
-        card.removeAttribute('data-yuisync-appointment-id')
-        card.removeAttribute('data-yuisync-movable')
-      })
-    }
-
     const syncCards = () => {
       syncFrame = 0
       const daily = isDailyAgenda()
       if (!daily) {
-        cleanupCards()
+        clearAgendaEnhancements(pageRoot)
         syncModal()
         return
       }
@@ -477,6 +502,7 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
       const byId = indexAgendaCards(pageRoot)
       let candidates
       const usedCards = new Set()
+      const retained = new Set()
 
       operationalAppointments.forEach((appointment) => {
         const nativeCard = byId.get(String(appointment.id))
@@ -491,17 +517,20 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
         const card = nativeCard || trigger.parentElement
         if (!card || !card.classList.contains('relative')) return
         usedCards.add(trigger)
+        retained.add(card)
 
         const movable = appointment.status !== 'concluido' && !NON_OPERATIONAL_STATUSES.has(appointment.status)
         const canComplete = appointment.status !== 'concluido'
-        card.dataset.yuisyncAppointmentId = String(appointment.id)
-        card.dataset.yuisyncMovable = String(movable)
-        card.classList.add('yuisync-resolved-card')
-        card.classList.toggle('is-movable', movable)
-        card.title = movable ? 'Arraste o card para mudar o horario' : card.title
+        const id = String(appointment.id)
+        if (card.dataset.yuisyncAppointmentId !== id) card.dataset.yuisyncAppointmentId = id
+        if (card.dataset.yuisyncMovable !== String(movable)) card.dataset.yuisyncMovable = String(movable)
+        if (!card.classList.contains('yuisync-resolved-card')) card.classList.add('yuisync-resolved-card')
+        if (card.classList.contains('is-movable') !== movable) card.classList.toggle('is-movable', movable)
+        if (movable && card.title !== DRAG_TITLE) card.title = DRAG_TITLE
+        else if (!movable && card.title === DRAG_TITLE) card.removeAttribute('title')
 
         const outer = card.parentElement
-        if (outer?.classList.contains('absolute')) outer.classList.add('yuisync-resolved-outer')
+        if (outer?.classList.contains('absolute') && !outer.classList.contains('yuisync-resolved-outer')) outer.classList.add('yuisync-resolved-outer')
 
         compactCard(card, trigger)
 
@@ -519,6 +548,12 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
           actions.innerHTML = actionMarkup(movable, canComplete)
           if (completingRef.current === String(appointment.id)) actions.querySelector('[data-yuisync-action="complete"]')?.setAttribute('aria-busy','true')
         }
+      })
+
+      // A canceled/removed appointment may still have a native DOM card until
+      // the corresponding response is reconciled. Never retain its old actions.
+      pageRoot.querySelectorAll(RESOLVED_CARD).forEach(card => {
+        if (!retained.has(card)) clearCardEnhancement(card)
       })
 
       const header = pageRoot.querySelector('.page-header')
@@ -702,13 +737,14 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
       const serviceOption = event.target.closest?.('[role="listbox"][aria-label="Servicos encontrados"] button')
       if (serviceOption) {
         window.setTimeout(() => {
+          if (disposed) return
           const input = document.querySelector('input[aria-label="Buscar servico para adicionar"]')
           input?.blur()
           document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
           syncModal()
         }, 30)
       } else {
-        window.setTimeout(syncModal, 0)
+        window.setTimeout(() => { if (!disposed) syncModal() }, 0)
       }
     }
 
@@ -767,7 +803,8 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
       document.removeEventListener('pointercancel', onPointerCancel)
       document.removeEventListener('change', onChange)
       resetDrag()
-      pageRoot.querySelectorAll('[data-yuisync-resolved-actions], [data-yuisync-print-day]').forEach((node) => node.remove())
+      // Scope/unmount cleanup is separate; here only release listeners tied to
+      // stale closures, timers and gestures. Stable toolbars survive responses.
     }
   }, [activeTenantId, agendaPeriod, loading, error, reloadBudget, cancelAppointment, completeAppointment, pendingMoves, load, moveAppointment, operationalAppointments, printAppointment, printDay, selectedDate, statusBadge, storeSettings?.petshop_service_durations, transportOptions])
 
@@ -789,13 +826,14 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
 
 export default function AgendaResolvedPage({ setPage }) {
   const { activeTenantId } = useAuthCtx()
+  const { scope: presentationScope, current: currentPresentationScope } = useAgendaPresentationScope()
   const [payment, setPayment] = useState(null)
   const openPayment = useCallback((appointment, { reconciled = false } = {}) => {
-    if (appointment?.id && activeTenantId && (!appointment.tenant_id || appointment.tenant_id === activeTenantId)) {
-      setPayment({ tenantId: activeTenantId, appointment, reconciled })
+    if (currentPresentationScope.current === presentationScope && appointment?.id && activeTenantId && (!appointment.tenant_id || appointment.tenant_id === activeTenantId)) {
+      setPayment({ tenantId: activeTenantId, appointment, reconciled, presentationScope })
     }
-  }, [activeTenantId])
-  useEffect(() => { setPayment(null) }, [activeTenantId])
+  }, [activeTenantId, presentationScope, currentPresentationScope])
+  useEffect(() => { setPayment(null) }, [presentationScope])
   const [selectedDate, setSelectedDate] = useState(() => new Date())
   const [agendaPeriod, setAgendaPeriod] = useState('day')
   const [refreshVersion, setRefreshVersion] = useState(0)
@@ -812,7 +850,7 @@ export default function AgendaResolvedPage({ setPage }) {
         onRefresh={() => setRefreshVersion((version) => version + 1)}
       />
       <ResolvedAgendaOperations onOpenPayment={openPayment} selectedDate={isoDate(selectedDate)} agendaPeriod={agendaPeriod} refreshVersion={refreshVersion} />
-      {payment && payment.tenantId === activeTenantId && (
+      {payment && payment.tenantId === activeTenantId && payment.presentationScope === presentationScope && (
         <AgendaPaymentDialog key={payment.tenantId + ":" + payment.appointment.id} appointment={payment.appointment} reconciled={payment.reconciled} tenantId={payment.tenantId} onClose={() => setPayment(null)} />
       )}
     </>
