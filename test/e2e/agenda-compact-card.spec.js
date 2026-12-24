@@ -22,7 +22,7 @@ async function openSyntheticDay(page, baseURL) {
     for (const row of rows) {
       const customer = 'qa-client-' + row.id
       const code = row.id === 'b' ? 'tosa-maquina-demo' : 'banho-completo-demo'
-      const name = row.id === 'b' ? 'Tosa à máquina' : 'Banho completo'
+      const name = row.id === 'b' ? 'Tosa à máquina' : row.id === 'a' ? 'Banho completo para porte pequeno (todos os tipos de pelagem)' : 'Banho completo'
       const time = new Date()
       time.setHours(8, row.minute, 0, 0)
       query({ table: 'clients', action: 'insert', payload: { ...sample, id: customer,
@@ -30,7 +30,8 @@ async function openSyntheticDay(page, baseURL) {
       query({ table: 'appointments', action: 'insert', payload: {
         id: 'qa-short-' + row.id, responsible_staff_key:'esteticista-1', responsible_staff_name:'Esteticista 1', tenant_id: sample.tenant_id, module_id: sample.module_id,
         pet_id: customer, client_id: customer, service_type: code, service_group: 'banho_tosa',
-        service_items: [{ code, name, unit_price: 70, duration_min: row.minutes }],
+        service_items: [{ code, name, unit_price: 70, duration_min: row.minutes, ...(row.id === 'a' ? { benefit_status: 'reserved', benefit_used: true } : {}) }],
+        ...(row.id === 'a' ? { transport_mode: 'buscar_e_levar' } : {}),
         scheduled_at: time.toISOString(), duration_min: row.minutes, price: 70, status: 'agendado', source: 'manual',
       } })
     }
@@ -165,4 +166,50 @@ test('conclusão pelo menu compacto exige a etapa da máquina e o OK antes do pa
   await expect(checkout).toBeVisible()
   await expect(checkout.getByRole('button', { name: 'Confirmar pagamento' })).toBeEnabled()
   await expect(page).toHaveURL(/\/petshop\/agenda/)
+})
+
+test('detalhes de pacote: retrato, desktop, paisagem e temas sem recorte ou perda de controles', async ({ page, baseURL }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openSyntheticDay(page, baseURL)
+  const trigger = el(page, 'a').getByRole('button', { name: /opções do agendamento/i })
+  await trigger.click()
+  const sheet = page.getByRole('dialog', { name: 'Detalhes do agendamento' })
+  await expect(sheet).toBeVisible()
+  const value = sheet.locator('[data-billing-source="subscription"]')
+  await expect(value).toContainText('PACOTE')
+  for (const [width, height, dark] of [[390, 844, false], [1366, 768, false], [1366, 768, true], [320, 568, true], [640, 320, true]]) {
+    await page.setViewportSize({ width, height })
+    await page.evaluate(on => document.body.classList.toggle('yuisync-dark', on), dark)
+    const geometry = await sheet.evaluate(node => {
+      const v = node.querySelector('[data-billing-source]'), st = getComputedStyle(node)
+      return { bounds: node.getBoundingClientRect().toJSON(), width: node.clientWidth, scroll: node.scrollWidth,
+        fee: parseFloat(getComputedStyle(v).fontSize), bg: st.backgroundColor, fg: st.color,
+        actions: [...node.querySelectorAll('button')].map(b => b.getBoundingClientRect().toJSON()),
+        backdrop: getComputedStyle(node.parentElement).backdropFilter }
+    })
+    expect(geometry.bounds.left).toBeGreaterThanOrEqual(0)
+    expect(geometry.bounds.right).toBeLessThanOrEqual(width)
+    expect(geometry.bounds.bottom).toBeLessThanOrEqual(height)
+    expect(geometry.scroll).toBeLessThanOrEqual(geometry.width + 1)
+    expect(geometry.fee).toBeGreaterThanOrEqual(14)
+    const luminance = rgb => rgb.match(/[0-9.]+/g).slice(0, 3).reduce((sum, n, i) => {
+      const channel = Number(n) / 255
+      return sum + [0.2126, 0.7152, 0.0722][i] * (channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4)
+    }, 0)
+    const [lo, hi] = [geometry.bg, geometry.fg].map(luminance).sort((a, b) => a-b)
+    expect((hi + .05) / (lo + .05)).toBeGreaterThanOrEqual(4.5)
+    expect(luminance(geometry.bg) < .3).toBe(dark)
+    expect(geometry.backdrop).toBe('none')
+    for (const b of geometry.actions) expect(b.height).toBeGreaterThanOrEqual(44)
+    if (height > 400) {
+      const name = 'detalhes-' + width + (dark ? '-escuro' : '-claro')
+      const path = info.outputPath(name + '.png')
+      await sheet.screenshot({ path })
+      await info.attach(name, { path, contentType: 'image/png' })
+    }
+  }
+  await sheet.getByRole('button', { name: 'Imprimir agendamento' }).scrollIntoViewIfNeeded()
+  await expect(sheet.getByRole('button', { name: 'Imprimir agendamento' })).toBeInViewport()
+  await page.keyboard.press('Escape')
+  await expect(sheet).toBeHidden()
 })

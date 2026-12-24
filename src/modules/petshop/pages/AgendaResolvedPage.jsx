@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import AgendaPage from './AgendaPage'
 import { createPortal, flushSync } from 'react-dom'
+import { Check, Clock3, Printer, X } from 'lucide-react'
 import { useModalDialog } from '../../../components/ui/useModalDialog'
 import { AgendaBillingLabel } from '../components/AgendaBillingLabel'
 import { appointmentTransportLabel } from '../lib/appointmentOperational'
@@ -64,26 +65,32 @@ function CompactCardOptions({ appointment, interval, service, status, transportO
   const dialog = useModalDialog(onClose)
   const pet = appointment.pets || {}
   return createPortal(
-    <div className="modal-overlay" onClick={event => { if (event.target === event.currentTarget) onClose() }}>
+    <div className="theme-petshop-modal ys-appt-backdrop" onClick={event => { if (event.target === event.currentTarget) onClose() }}>
       <section ref={dialog} role="dialog" aria-modal="true" aria-label="Detalhes do agendamento"
-        className="modal-box w-full max-w-sm space-y-3 [overflow-wrap:anywhere]" tabIndex={-1}>
-        <header className="flex items-start justify-between gap-3">
-          <div><p className="text-xs text-muted">{interval} · {status}</p>
-            <h2 className="text-lg font-bold text-text">{pet.pet_name || 'Pet'}</h2>
-            <p className="text-sm text-text">Tutor: {pet.owner_name || 'Cliente'}</p></div>
-          <button type="button" className="btn btn-secondary shrink-0" onClick={onClose}>Fechar</button>
+        className="ys-appt-sheet" tabIndex={-1}>
+        <header className="ys-appt-heading">
+          <div>
+            <p className="ys-appt-eyebrow">Agendamento</p>
+            <h2>{pet.pet_name || 'Pet'}</h2>
+            <p className="ys-appt-owner"><span>Tutor:</span> {pet.owner_name || 'Cliente'}</p>
+          </div>
+          <button type="button" className="ys-appt-close" aria-label="Fechar" title="Fechar" onClick={onClose}><X aria-hidden="true" size={18}/></button>
         </header>
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
-          <dt>Serviço</dt><dd>{service}</dd>
-          <dt>Responsável</dt><dd>{appointment.responsible_staff_name || 'Não informado'}</dd>
-          <dt>Transporte</dt><dd>{appointmentTransportLabel(appointment.transport_mode || appointment.motodog?.mode || 'cliente_leva')}</dd>
-          <dt>Valor</dt><dd><AgendaBillingLabel appointment={appointment} transportOptions={transportOptions}/></dd>
-        </dl>
-        <div className="flex flex-wrap gap-2">
-          {appointment.status !== 'concluido' && <button type="button" className="btn btn-primary" disabled={busy} onClick={() => onAction('complete')}>Concluir agendamento</button>}
-          <button type="button" className="btn btn-secondary" onClick={() => onAction('print')}>Imprimir agendamento</button>
-          {appointment.status !== 'concluido' && <button type="button" className="btn btn-danger" onClick={() => onAction('cancel')}>Cancelar agendamento</button>}
+        <div className="ys-appt-meta">
+          <span className="ys-appt-time"><Clock3 aria-hidden="true" size={15}/>{interval}</span>
+          <span className="ys-appt-status">{status}</span>
         </div>
+        <dl className="ys-appt-facts">
+          <div className="ys-appt-service"><dt>Serviço</dt><dd>{service}</dd></div>
+          <div><dt>Responsável</dt><dd>{appointment.responsible_staff_name || 'Não informado'}</dd></div>
+          <div><dt>Transporte</dt><dd>{appointmentTransportLabel(appointment.transport_mode || appointment.motodog?.mode || 'cliente_leva')}</dd></div>
+          <div className="ys-appt-value"><dt>Valor</dt><dd><AgendaBillingLabel appointment={appointment} transportOptions={transportOptions}/></dd></div>
+        </dl>
+        <footer className="ys-appt-actions">
+          {appointment.status !== 'concluido' && <button type="button" className="ys-appt-cancel" aria-label="Cancelar agendamento" onClick={() => onAction('cancel')}>Cancelar</button>}
+          <button type="button" className="ys-appt-print" aria-label="Imprimir agendamento" onClick={() => onAction('print')}><Printer aria-hidden="true" size={16}/>Imprimir</button>
+          {appointment.status !== 'concluido' && <button type="button" className="ys-appt-complete" aria-label="Concluir agendamento" disabled={busy} onClick={() => onAction('complete')}><Check aria-hidden="true" size={17}/>Concluir</button>}
+        </footer>
       </section>
     </div>, document.body)
 }

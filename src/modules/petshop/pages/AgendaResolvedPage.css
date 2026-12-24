@@ -355,3 +355,85 @@ button[aria-label^='Agendar as '] {
     white-space: normal; line-height: 11px !important;
   }
 }
+
+
+/* Detalhes da agenda. One portal for the selection; no filtered backdrop,
+   per-card layers, motion library or phone-only dependency. */
+.ys-appt-backdrop {
+  position: fixed; inset: 0; z-index: 55; display: grid; place-items: center;
+  padding: 16px; background: rgb(8 19 35 / 56%);
+}
+.ys-appt-sheet {
+  width: min(100%, 29rem); min-width: 0; max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px); overflow-y: auto; overflow-wrap: anywhere;
+  overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 18px;
+  background: var(--surface); color: var(--text); box-shadow: 0 14px 40px rgb(0 0 0 / 18%);
+  font: 400 15px/1.45 var(--ui-font-sans, system-ui, sans-serif); outline: none;
+}
+.ys-appt-heading {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start;
+  gap: 12px; padding: 22px 24px 0;
+}
+.ys-appt-eyebrow { margin: 0 0 6px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.ys-appt-heading h2 { margin: 0; font-size: clamp(22px, 3vw, 28px); line-height: 1.13; letter-spacing: -.025em; font-weight: 700; }
+.ys-appt-owner { margin: 6px 0 0; color: var(--text); font-size: 14px; }
+.ys-appt-owner span { color: var(--muted); }
+.ys-appt-close, .ys-appt-actions button {
+  display: inline-flex; justify-content: center; align-items: center; gap: 7px;
+  min-height: 44px; border: 1px solid transparent; border-radius: 9px;
+  line-height: 1.2; font-family: inherit; font-size: 14px; font-weight: 600;
+}
+.ys-appt-close { width: 44px; color: var(--muted); background: transparent; }
+.ys-appt-close:hover { background: var(--bg); color: var(--text); }
+.ys-appt-sheet button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.ys-appt-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  margin: 15px 24px 0; padding-bottom: 17px; border-bottom: 1px solid var(--border);
+}
+.ys-appt-time { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-variant-numeric: tabular-nums; font-weight: 600; }
+.ys-appt-time svg { color: var(--muted); }
+.ys-appt-status {
+  padding: 2px 8px; border-radius: 6px; color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); font: inherit; font-size: 12px; font-weight: 500;
+}
+.ys-appt-facts {
+  margin: 0; padding: 17px 24px 19px; display: grid;
+  grid-template-columns: minmax(0, .88fr) minmax(0, 1.12fr); gap: 13px 16px;
+}
+.ys-appt-facts dt { margin: 0 0 3px; color: var(--muted); font-size: 12px; font-weight: 500; }
+.ys-appt-facts dd { margin: 0; line-height: 1.4; font-size: 15px; }
+.ys-appt-facts .ys-appt-service, .ys-appt-facts .ys-appt-value { grid-column: 1 / -1; }
+.ys-appt-service dd { font-weight: 600; }
+.ys-appt-value {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg); padding: 8px 12px;
+}
+.ys-appt-value dt { margin: 0; }
+.ys-appt-sheet .ys-appt-value [data-billing-source] {
+  color: var(--text) !important; font-size: 15px !important; font-weight: 650 !important;
+  letter-spacing: normal !important; white-space: normal !important; font-variant-numeric: tabular-nums;
+}
+.ys-appt-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  justify-content: flex-end; padding: 12px 24px; border-top: 1px solid var(--border);
+}
+.ys-appt-actions button { padding: 0 12px; }
+.ys-appt-actions .ys-appt-print { border-color: var(--border); color: var(--text); background: var(--surface); }
+.ys-appt-actions .ys-appt-print:hover { background: var(--bg); }
+.ys-appt-actions .ys-appt-cancel { margin-right: auto; color: var(--ui-danger-fg, #a52727); background: transparent; }
+.ys-appt-actions .ys-appt-cancel:hover { text-decoration: underline; }
+.ys-appt-actions .ys-appt-complete { color: white; background: #047857; }
+.ys-appt-actions .ys-appt-complete:hover { background: #065f46; }
+.ys-appt-actions button:disabled { opacity: .55; cursor: not-allowed; }
+@media (max-width: 480px) {
+  .ys-appt-backdrop { padding: 12px; }
+  .ys-appt-sheet { max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); }
+  .ys-appt-heading { padding: 18px 16px 0; }
+  .ys-appt-meta { margin-inline: 16px; }
+  .ys-appt-facts { padding-inline: 16px; }
+  .ys-appt-actions { padding: 10px 12px; gap: 4px; }
+  .ys-appt-actions button { padding-inline: 9px; }
+}
+@media (max-width: 340px) {
+  .ys-appt-actions .ys-appt-complete { width: 100%; }
+}
