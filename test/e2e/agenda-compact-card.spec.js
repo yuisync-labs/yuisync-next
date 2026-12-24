@@ -213,3 +213,45 @@ test('detalhes de pacote: retrato, desktop, paisagem e temas sem recorte ou perd
   await page.keyboard.press('Escape')
   await expect(sheet).toBeHidden()
 })
+
+for (const via of ['card', 'edição']) {
+  test(`pacote coberto concluído via ${via}: fecha e notifica, sem abrir ficha, impressão ou cobrança`, async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await openSyntheticDay(page, baseURL)
+    await page.evaluate(async () => {
+      const { runVisualPreviewQuery: query } = await import('/src/lib/visualPreviewData.js')
+      query({ table: 'appointments', action: 'update', filters: [{ op: 'eq', column: 'id', value: 'qa-short-a' }],
+        payload: { transport_mode: 'cliente_leva' } })
+    })
+    await page.reload()
+    const card = el(page, 'a')
+    await expect(card).toHaveClass(/yuisync-resolved-card/)
+    await page.evaluate(() => {
+      window.attemptedPrints = 0
+      window.open = () => { window.attemptedPrints++; return null }
+      window.print = () => { window.attemptedPrints++ }
+    })
+    page.once('dialog', dialog => dialog.accept())
+    if (via === 'card') {
+      await card.getByRole('button', { name: /opções do agendamento/i }).click()
+      await page.getByRole('dialog', { name: /detalhes do agendamento/i })
+        .getByRole('button', { name: 'Concluir agendamento', exact: true }).click()
+    } else {
+      await card.locator('.yuisync-card-content').click()
+      await page.getByLabel('Status do agendamento').selectOption('concluido')
+      await page.getByRole('button', { name: 'Salvar alteracoes' }).click()
+    }
+    await expect(page.getByText('Atendimento coberto pelo pacote. Nenhuma nova venda foi criada.', { exact: true })).toBeVisible()
+    await expect(page.getByRole('dialog', { name: /detalhes do agendamento|pagamento do atendimento/i })).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: 'Editar Agendamento' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Imprimir ficha', exact: true })).toHaveCount(0)
+    expect(await page.evaluate(() => window.attemptedPrints)).toBe(0)
+    const recorded = await page.evaluate(() => JSON.parse(localStorage.getItem('@yuisync_visual_preview_data_v1')).appointments.filter(a => a.id === 'qa-short-a'))
+    expect(recorded).toHaveLength(1)
+    expect(recorded[0].status).toBe('concluido')
+    await page.getByRole('button', { name: 'Imprimir ficha do historico' }).first().click()
+    await expect(page.getByRole('button', { name: 'Imprimir ficha', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Imprimir ficha', exact: true }).click()
+    expect(await page.evaluate(() => window.attemptedPrints)).toBe(1)
+  })
+}

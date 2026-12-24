@@ -1,3 +1,4 @@
+import AgendaNotice from './AgendaNotice'
 import { memo, useId, useCallback, useDeferredValue, useMemo, useRef, useState, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -50,7 +51,7 @@ import {
   layoutAgendaOverlapClusters,
 } from '../lib/appointmentOperational'
 import { normalizeTransportOptions } from './agendaOperationalCore'
-import { appointmentCheckoutTotals, appointmentNeedsPayment } from './appointmentCheckoutFlow'
+import { appointmentCheckoutTotals, appointmentNeedsPayment, completedWithPackage, PACKAGE_COMPLETION_NOTICE } from './appointmentCheckoutFlow'
 import { AgendaBillingLabel } from '../components/AgendaBillingLabel'
 import { AgendaDateNavigator } from '../components/AgendaDateNavigator'
 import { AgendaStaffControls } from '../components/AgendaStaffControls'
@@ -1780,10 +1781,12 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
   const selectedDate = controlledDate ?? localDate
   const setSelectedDate = onSelectDate ?? setLocalDate
   const [modal, setModal]           = useState(null)   // null | {} | {appt}
+  const [completionNotice, setCompletionNotice] = useState('')
   const [receipt, setReceipt]       = useState(null) // appt to print
   const [repeatNotice, setRepeatNotice] = useState(null)
   const repeatAttempt = useRef(0)
   useEffect(() => {
+    setCompletionNotice('')
     setModal(null) // never retain a previous tenant’s form or package balance
     setRepeatNotice(null)
     return () => { repeatAttempt.current += 1 }
@@ -1818,6 +1821,14 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
     }
     onOpenPayment?.(appointment, options)
   }, [onOpenPayment, transportOptions])
+  const handleAppointmentCompleted = useCallback((appointment, options) => {
+    if (!appointment || (appointment.tenant_id && appointment.tenant_id !== currentTenant.current)) return
+    if (completedWithPackage(appointment, appointmentCheckoutTotals(appointment, transportOptions))) {
+      setCompletionNotice(PACKAGE_COMPLETION_NOTICE)
+      return
+    }
+    handleCompletedAction(appointment, options)
+  }, [handleCompletedAction, transportOptions])
   const serviceLabel = useCallback((value) => {
     if (value && typeof value === 'object') return appointmentServiceLabel(value, agendaServices)
     return serviceLabelFallback(value, agendaServices) || legacyServiceLabel(value)
@@ -1976,12 +1987,13 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
   }
   const handleStatusChange = async (appointmentId, status) => {
     const updated = await updateStatus(appointmentId, status)
-    if (status === 'concluido' && updated) handleCompletedAction(updated, { reconciled: true })
+    if (status === 'concluido' && updated) handleAppointmentCompleted(updated, { reconciled: true })
     return updated
   }
 
   return (
     <div className="page animate-fade-up yuisync-agenda-page">
+      <AgendaNotice text={completionNotice} onDismiss={() => setCompletionNotice('')}/>
       {/* Header */}
       <div className="page-header yuisync-agenda-header">
         <div>
@@ -2267,7 +2279,7 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
           onUpdate={update}
           onRepeat={activeTenantId ? openRepeat : undefined}
           repeatNotice={repeatNotice}
-          onCompleted={handleCompletedAction}
+          onCompleted={handleAppointmentCompleted}
           onManagePets={() => { setModal(null); setPage?.('pets') }}
           onReceipt={setReceipt}
         />

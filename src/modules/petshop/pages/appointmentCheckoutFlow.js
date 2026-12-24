@@ -3,6 +3,7 @@ import {
   localDateKey,
   transportFeeForMode,
 } from './agendaOperationalCore.js'
+import { appointmentPackagePresentation } from '../lib/appointmentBillingPresentation.js'
 import { appointmentHasTransportBenefit } from '../lib/appointmentPackageUi.js'
 
 export const APPOINTMENT_CHECKOUT_SESSION_KEY = 'yuisync:appointment-checkout'
@@ -64,6 +65,18 @@ export function appointmentCheckoutTotals(appointment = {}, transportOptions = [
     total,
     discount: Math.max(0, catalogTotal - total),
   }
+}
+
+// A zero total alone is not evidence of package coverage (e.g. a free standalone service).
+// Only controls the UI after a confirmed completion; never mutates money or package credits.
+export const PACKAGE_COMPLETION_NOTICE = 'Atendimento coberto pelo pacote. Nenhuma nova venda foi criada.'
+export function completedWithPackage(appointment, totals) {
+  if (appointment?.status !== 'concluido' || appointment.reconciliationPending || !(totals.total <= 0.005)) return false
+  const benefits = activePackageBenefits(appointment)
+  return appointmentPackagePresentation(appointment).usesPackage
+    || appointment.service_items?.some(item => itemHasServiceBenefit(item, benefits)) === true
+    || appointmentHasTransportBenefit(appointment)
+    || benefits.some(benefit => benefit?.kind === 'transport')
 }
 
 export function appointmentNeedsPayment(appointment, transportOptions = []) {
