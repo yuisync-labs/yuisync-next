@@ -5,7 +5,7 @@ import { AlertCircle, CheckCircle2, Crown, PackageCheck, Scissors, Search } from
 import { fmtCurrency } from '../../../lib/supabase'
 import { useClients } from '../../../shared/hooks/useClients'
 import { useCatalogPlans } from '../hooks/useCatalogPlans'
-import { usePetshopAdvanced } from '../hooks/usePetshopAdvanced'
+import { usePetshopAdvanced } from '../hooks/usePetshopOperations'
 import { buildCatalogUsageSummary } from '../lib/catalogPlanServices'
 import {
   isTosaCatalogService,

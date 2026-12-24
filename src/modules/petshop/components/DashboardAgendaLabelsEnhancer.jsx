@@ -54,20 +54,28 @@ function enhanceDashboardRows(serviceMap) {
   const petIndex = tableColumnIndex(table, 'Pet')
   if (serviceIndex < 0) return
 
+  let needsServiceLabels = false
   table.querySelectorAll('tbody tr').forEach((row) => {
     const cells = [...row.children]
     const serviceCell = cells[serviceIndex]
     if (serviceCell) {
       const currentText = serviceCell.textContent?.trim() || ''
-      const originalCode = serviceCell.dataset.yuisyncServiceCode || currentText
-      if (!serviceCell.dataset.yuisyncServiceCode && /^catalog_/i.test(currentText)) {
+      // React may recycle this cell for another appointment or tenant. Prefer a
+      // newly rendered code/name over the label we wrote on the previous pass.
+      if (/^catalog_/i.test(currentText)) {
         serviceCell.dataset.yuisyncServiceCode = currentText
+      } else if (serviceCell.dataset.yuisyncServiceCode && currentText !== serviceCell.dataset.yuisyncServiceLabel) {
+        if (serviceCell.title === serviceCell.dataset.yuisyncServiceLabel) serviceCell.removeAttribute('title')
+        delete serviceCell.dataset.yuisyncServiceCode
+        delete serviceCell.dataset.yuisyncServiceLabel
       }
-
-      if (/^catalog_/i.test(originalCode)) {
+      const originalCode = serviceCell.dataset.yuisyncServiceCode
+      if (originalCode) {
+        needsServiceLabels = true
         const label = serviceMap.get(originalCode) || 'Serviço agendado'
+        if (serviceCell.dataset.yuisyncServiceLabel !== label) serviceCell.dataset.yuisyncServiceLabel = label
         if (serviceCell.textContent !== label) serviceCell.textContent = label
-        serviceCell.title = label
+        if (serviceCell.title !== label) serviceCell.title = label
       }
     }
 
@@ -80,6 +88,7 @@ function enhanceDashboardRows(serviceMap) {
       }
     }
   })
+  return needsServiceLabels
 }
 
 function serviceOptionLabel(option) {
@@ -280,10 +289,25 @@ export function DashboardAgendaLabelsEnhancer() {
     let cancelled = false
     let frame = 0
     let serviceMap = new Map()
+    let labelsRequested = false
 
     const apply = () => {
       frame = 0
-      enhanceDashboardRows(serviceMap)
+      // This enhancer also handles agenda search and commission printing. Neither
+      // needs the Dashboard service dictionary. Read it, at most once per scope,
+      // only when the actual Dashboard table contains a raw catalog code.
+      if (enhanceDashboardRows(serviceMap) && !labelsRequested) {
+        labelsRequested = true
+        loadServiceMap(activeModuleId, activeTenantId)
+          .then((loaded) => {
+            if (cancelled) return
+            serviceMap = loaded
+            schedule()
+          })
+          .catch((error) => {
+            if (!cancelled) console.warn('Falha ao resolver nomes da agenda na Dashboard:', error?.message || error)
+          })
+      }
       enhanceAgendaServiceSearch()
     }
     const schedule = () => {
@@ -307,17 +331,6 @@ export function DashboardAgendaLabelsEnhancer() {
     }
     document.addEventListener('click', interceptCommissionPrint, true)
     document.addEventListener('input', onInput, true)
-
-    loadServiceMap(activeModuleId, activeTenantId)
-      .then((loaded) => {
-        if (cancelled) return
-        serviceMap = loaded
-        schedule()
-      })
-      .catch((error) => {
-        console.warn('Falha ao resolver nomes da agenda na Dashboard:', error?.message || error)
-        schedule()
-      })
 
     schedule()
     return () => {

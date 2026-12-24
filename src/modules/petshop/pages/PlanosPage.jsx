@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CalendarClock, Check, CreditCard, PawPrint, Plus, RefreshCw, Repeat2, ShieldAlert, X } from 'lucide-react'
-import { usePetshopAdvanced, BILLING_CYCLES } from '../hooks/usePetshopAdvanced'
+import { usePetshopAdvanced, BILLING_CYCLES } from '../hooks/usePetshopOperations'
 import { useClients } from '../../../shared/hooks/useClients'
 import { fmtCurrency } from '../../../lib/supabase'
 

@@ -234,19 +234,31 @@ function recordedCycleEnd(row: any, usage?: AllocationUsage): string | null {
 async function allocationUsage(bindings: Bindings, scope: Scope, subscriptionIds: string[], includeDates = false): Promise<Map<string, AllocationUsage>> {
   const result = new Map<string, AllocationUsage>()
   if (!subscriptionIds.length) return result
-  const placeholders = subscriptionIds.map((_, index) => `?${index + 3}`).join(',')
-  const rows = await bindings.DB!.prepare(`
+  // One bind for the IDs, even across D1's 100-variable boundary. Bound each
+  // JSON value as well; no LIMIT on history and no per-subscriber query.
+  type AllocationRow = { subscription_id: string; benefit_key: string; state: 'reserved' | 'consumed'; quantity: number; last_recorded_ms?: number | null }
+  const small = subscriptionIds.length <= 98
+  const idsSql = small ? subscriptionIds.map((_, i) => `?${i + 3}`).join(',') : 'SELECT value FROM json_each(?3)'
+  const sql = `
     SELECT subscription_id,benefit_key,state,COUNT(*) AS quantity
       ${includeDates ? `,CASE WHEN state='consumed' AND COUNT(*)=COUNT(CASE
         WHEN consumed_at_ms>0 AND operation_key NOT LIKE 'legacy-consumed:%'
           AND operation_key NOT LIKE 'v29-repair:%' THEN 1 END)
         THEN MAX(consumed_at_ms) END AS last_recorded_ms` : ''}
     FROM subscription_benefit_allocations
-    WHERE tenant_id=?1 AND module_id=?2 AND subscription_id IN (${placeholders})
+    WHERE tenant_id=?1 AND module_id=?2 AND subscription_id IN (${idsSql})
       AND state IN ('reserved','consumed')
     GROUP BY subscription_id,benefit_key,state
-  `).bind(scope.tenantId, scope.moduleId, ...subscriptionIds).all<{ subscription_id: string; benefit_key: string; state: 'reserved' | 'consumed'; quantity: number; last_recorded_ms?: number | null }>()
-  for (const row of rows.results) {
+  `
+  const statements = []
+  for (let start = 0; start < subscriptionIds.length; start += 1024) {
+    const args = small ? subscriptionIds : [JSON.stringify(subscriptionIds.slice(start, start + 1024))]
+    statements.push(bindings.DB!.prepare(sql).bind(scope.tenantId, scope.moduleId, ...args))
+  }
+  const groups = statements.length === 1
+    ? [await statements[0].all<AllocationRow>()]
+    : await bindings.DB!.batch<AllocationRow>(statements)
+  for (const group of groups) for (const row of group.results) {
     const usage: AllocationUsage = result.get(row.subscription_id) || { reserved: {}, consumed: {} }
     if (row.state === 'consumed' && row.last_recorded_ms) {
       (usage.lastRecordedConsumption ??= {})[row.benefit_key] = Number(row.last_recorded_ms)

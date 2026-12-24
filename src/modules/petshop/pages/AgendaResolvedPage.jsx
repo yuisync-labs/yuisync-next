@@ -6,7 +6,6 @@ import { fmtCurrency } from '../../../lib/supabase'
 import { receiptShell, writeAndPrint } from '../../../lib/agendaReceiptPrint'
 import {
   appointmentInterval,
-  chooseAgendaSlot,
   findAgendaCardCandidate,
   isoDate,
   localDateKey,
@@ -18,6 +17,7 @@ import {
 } from './agendaOperationalCore'
 import { appointmentCheckoutTotals } from './appointmentCheckoutFlow'
 import AgendaPaymentDialog from './AgendaPaymentDialog'
+import { createAgendaDragGeometry, chooseAgendaSlot, agendaScrollStep } from './agendaDragGeometry'
 import { agendaMutationScope, indexAgendaCards } from './agendaDomWork'
 import './AgendaResolvedPage.css'
 
@@ -75,7 +75,15 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
   const [completingId, setCompletingId] = useState('')
   const dragRef = useRef(null)
   const lastDragAtRef = useRef(0)
-  const autoScrollFrameRef = useRef(0)
+  // Scoped to the shop/day. Do not let a late network response paint another schedule.
+  const pendingMoves = useMemo(() => new Map(), [activeTenantId, selectedDate, agendaPeriod])
+  useEffect(() => {
+    setNotice('')
+    return () => {
+      for (const receipt of pendingMoves.values()) receipt.clear()
+      pendingMoves.clear()
+    }
+  }, [pendingMoves])
   const transportOptions = useMemo(() => normalizeTransportOptions(storeSettings), [storeSettings])
 
   const operationalAppointments = useMemo(() => (
@@ -144,7 +152,7 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
 
   const completeAppointment = useCallback(async (appointmentId) => {
     if (completingRef.current) return
-    completingRef.current = true
+    completingRef.current = String(appointmentId)
     setCompletingId(appointmentId)
     setNotice('Concluindo atendimento…')
     try {
@@ -188,20 +196,27 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
     const changesStaff = staffKey !== undefined && staffKey !== (appointment.responsible_staff_key || '')
     if (!Number.isNaN(current.getTime()) && current.getTime() === target.getTime() && !changesStaff) return
 
-    setNotice('')
+    const receipt = pendingMoves.get(String(appointmentId))
+    setNotice('Salvando novo horário…')
     try {
       await update(appointmentId, {
         scheduled_at: target.toISOString(),
+        ...(Number.isSafeInteger(appointment.version) && appointment.version > 0 ? { expected_move_version: appointment.version } : {}),
         ...(staffKey === undefined ? {} : {
           responsible_staff_key: staffKey || null,
           responsible_staff_name: staffKey ? staffName : null,
         }),
       })
+      if (receipt !== pendingMoves.get(String(appointmentId))) return
       setNotice(`Agendamento movido para ${match[1]}:${match[2]}.`)
     } catch (error) {
-      setNotice(error?.message || 'Horario indisponivel para este agendamento.')
+      if (receipt !== pendingMoves.get(String(appointmentId))) return
+      const status = Number(error?.status || error?.statusCode)
+      setNotice(status >= 400 && status < 500 && status !== 408
+        ? (error?.message || 'Não foi possível mover para este horário.')
+        : 'Não foi possível confirmar a mudança. Confira a Agenda antes de tentar novamente.')
     }
-  }, [operationalAppointments, selectedDate, update])
+  }, [operationalAppointments, selectedDate, update, pendingMoves])
 
   useEffect(() => {
     const pageRoot = document.querySelector('.page')
@@ -211,10 +226,11 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
     let reloadTimer = 0
     let disposed = false
     let dragMoveFrame = 0
+    const endingGhosts = new Map()
 
     const isDailyAgenda = () => agendaPeriod === 'day'
 
-    const slots = () => pageRoot.querySelectorAll('button[aria-label^="Agendar as "]:not(:disabled)')
+    const slots = () => dragRef.current?.geometry?.snapshot()
 
     const clearDropHighlight = () => {
       pageRoot.querySelector('[data-yuisync-drop-active]')?.removeAttribute('data-yuisync-drop-active')
@@ -230,23 +246,18 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
       if (state) state.slot = slot
     }
 
-    const stopAutoScroll = () => {
-      if (autoScrollFrameRef.current) cancelAnimationFrame(autoScrollFrameRef.current)
-      autoScrollFrameRef.current = 0
-    }
-
     const stopDragMove = () => {
       if (dragMoveFrame) cancelAnimationFrame(dragMoveFrame)
       dragMoveFrame = 0
     }
 
     const resetDrag = () => {
-      stopAutoScroll()
       stopDragMove()
       const state = dragRef.current
       if (state?.pointerId != null && state.card?.hasPointerCapture?.(state.pointerId)) {
         state.card.releasePointerCapture(state.pointerId)
       }
+      state?.geometry?.dispose()
       dragRef.current?.ghost?.remove()
       dragRef.current?.card?.classList.remove('is-yuisync-pointer-dragging')
       dragRef.current = null
@@ -260,10 +271,19 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
       const state = dragRef.current
       if (!state?.active || !state.ghost) return
 
+      const scroller = state.scrollParent
+      const isDocument = scroller === document.scrollingElement || scroller === document.documentElement
+      const bounds = isDocument ? { top: 0, bottom: window.innerHeight } : scroller.getBoundingClientRect()
+      const delta = agendaScrollStep(state.clientY, bounds.top, bounds.bottom, scroller.scrollTop, scroller.scrollHeight - scroller.clientHeight)
+      const before = scroller.scrollTop
+      if (delta) scroller.scrollTop += delta
+
+      const slot = chooseAgendaSlot(slots(), state.clientX, state.clientY)
       const left = state.clientX - state.ghostOffsetX
       const top = state.clientY - state.ghostOffsetY
       state.ghost.style.transform = `translate3d(${left}px, ${top}px, 0) scale(1.012)`
-      setActiveSlot(chooseAgendaSlot(slots(), state.clientX, state.clientY))
+      setActiveSlot(slot)
+      if (delta && scroller.scrollTop !== before) scheduleDragVisuals()
     }
 
     const scheduleDragVisuals = () => {
@@ -272,12 +292,12 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
     }
 
     const settleDrop = (state, slot) => {
-      stopAutoScroll()
       stopDragMove()
       state.slot?.removeAttribute('data-yuisync-drop-active')
       if (state.pointerId != null && state.card?.hasPointerCapture?.(state.pointerId)) {
         state.card.releasePointerCapture(state.pointerId)
       }
+      state.geometry?.dispose()
       dragRef.current = null
       document.body.style.userSelect = ''
       document.body.classList.remove('yuisync-agenda-is-dragging')
@@ -289,55 +309,18 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
       }
 
       const target = slot.getBoundingClientRect()
-      slot.dataset.yuisyncDropCommitting = 'true'
       state.ghost.classList.add('is-dropping')
       state.ghost.style.transform = `translate3d(${target.left + 8}px, ${target.top + 2}px, 0) scale(0.98)`
       state.ghost.style.opacity = '0'
-      window.setTimeout(() => {
+      const clearEnding = () => {
         state.ghost?.remove()
         state.card?.classList.remove('is-yuisync-pointer-dragging')
-        slot.removeAttribute('data-yuisync-drop-committing')
+      }
+      const timer = window.setTimeout(() => {
+        clearEnding()
+        endingGhosts.delete(timer)
       }, 120)
-    }
-
-    const autoScrollTick = () => {
-      const state = dragRef.current
-      if (!state?.active) {
-        autoScrollFrameRef.current = 0
-        return
-      }
-
-      const margin = 92
-      const maxSpeed = 15
-      const scrollParent = state.scrollParent
-      let top = 0
-      let bottom = window.innerHeight
-      if (scrollParent && scrollParent !== document.scrollingElement && scrollParent !== document.documentElement) {
-        const rect = scrollParent.getBoundingClientRect()
-        top = rect.top
-        bottom = rect.bottom
-      }
-
-      let delta = 0
-      if (state.clientY < top + margin) {
-        const intensity = 1 - Math.max(0, state.clientY - top) / margin
-        delta = -Math.ceil(maxSpeed * intensity * intensity)
-      }
-      if (state.clientY > bottom - margin) {
-        const intensity = 1 - Math.max(0, bottom - state.clientY) / margin
-        delta = Math.ceil(maxSpeed * intensity * intensity)
-      }
-
-      if (delta !== 0) {
-        if (scrollParent && scrollParent !== document.scrollingElement && scrollParent !== document.documentElement) {
-          scrollParent.scrollTop += delta
-        } else {
-          window.scrollBy(0, delta)
-        }
-        scheduleDragVisuals()
-      }
-
-      autoScrollFrameRef.current = requestAnimationFrame(autoScrollTick)
+      endingGhosts.set(timer, clearEnding)
     }
 
     const syncModal = () => {
@@ -396,9 +379,10 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
     }
 
     const actionMarkup = (canCancel, canComplete) => `
+      ${canCancel ? '<span data-yuisync-drag-grip aria-hidden="true" class="yuisync-drag-grip" title="Arrastar horário">⠿</span>' : ''}
       ${canCancel ? `<button type="button" data-yuisync-action="cancel" class="yuisync-resolved-action is-cancel" aria-label="Cancelar agendamento" title="Cancelar agendamento">${ICONS.cancel}</button>` : ''}
       <button type="button" data-yuisync-action="print" class="yuisync-resolved-action" aria-label="Imprimir agendamento" title="Imprimir agendamento">${ICONS.print}</button>
-      ${canComplete ? `<button type="button" data-yuisync-action="complete" ${completingId ? 'disabled aria-busy="true"' : ''} class="yuisync-resolved-action is-complete" aria-label="Concluir agendamento" title="Concluir agendamento">${ICONS.check}</button>` : ''}
+      ${canComplete ? `<button type="button" data-yuisync-action="complete" ${completingRef.current ? 'disabled' : ''} class="yuisync-resolved-action is-complete" aria-label="Concluir agendamento" title="Concluir agendamento">${ICONS.check}</button>` : ''}
     `
 
     const cleanupCards = () => {
@@ -458,10 +442,11 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
           actions.className = 'yuisync-resolved-actions'
           card.appendChild(actions)
         }
-        const signature = `${appointment.id}:${movable}:${canComplete}:${completingId}`
+        const signature = `${appointment.id}:${movable}:${canComplete}`
         if (actions.dataset.yuisyncSignature !== signature) {
           actions.dataset.yuisyncSignature = signature
           actions.innerHTML = actionMarkup(movable, canComplete)
+          if (completingRef.current === String(appointment.id)) actions.querySelector('[data-yuisync-action="complete"]')?.setAttribute('aria-busy','true')
         }
       })
 
@@ -509,9 +494,10 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
     }
 
     const onPointerDown = (event) => {
-      if (event.button !== 0) return
+      if (event.button !== 0 || event.isPrimary === false || dragRef.current) return
+      if (event.pointerType === 'touch' && !event.target.closest?.('[data-yuisync-drag-grip]')) return
       const card = event.target.closest?.('[data-yuisync-appointment-id]')
-      if (!card || card.dataset.yuisyncMovable !== 'true') return
+      if (!card || card.dataset.yuisyncMovable !== 'true' || pendingMoves.has(card.dataset.yuisyncAppointmentId)) return
       const action = event.target.closest?.('[data-yuisync-action]')
       if (action) return
 
@@ -534,7 +520,7 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
 
     const onPointerMove = (event) => {
       const state = dragRef.current
-      if (!state) return
+      if (!state || event.pointerId !== state.pointerId) return
       state.clientX = event.clientX
       state.clientY = event.clientY
       const distance = Math.hypot(event.clientX - state.startX, event.clientY - state.startY)
@@ -548,30 +534,32 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
         state.ghostOffsetY = Math.min(Math.max(event.clientY - rect.top, 18), Math.max(18, Math.min(rect.height - 18, 48)))
         const ghost = state.card.cloneNode(true)
         ghost.querySelectorAll('[data-yuisync-resolved-actions]').forEach((node) => node.remove())
+        ghost.classList.remove('is-yuisync-pointer-dragging')
         ghost.classList.add('yuisync-resolved-drag-ghost')
+        ghost.setAttribute('aria-hidden','true')
+        ghost.inert = true
         ghost.style.width = `${rect.width}px`
-        ghost.style.height = `${Math.min(rect.height, 180)}px`
+        ghost.style.setProperty('--yui-ghost-height', `${Math.min(rect.height, 180)}px`)
+        ghost.style.transform = `translate3d(${event.clientX - state.ghostOffsetX}px, ${event.clientY - state.ghostOffsetY}px, 0) scale(1.012)`
         document.body.appendChild(ghost)
         state.ghost = ghost
-        state.card.setPointerCapture?.(state.pointerId)
+        // Synthetic events and cancelled touch contacts may no longer be capturable.
+        if (state.pointerId != null) {
+          try { state.card.setPointerCapture?.(state.pointerId) } catch { /* document handlers remain active */ }
+        }
         document.body.style.userSelect = 'none'
         document.body.classList.add('yuisync-agenda-is-dragging')
-        autoScrollFrameRef.current = requestAnimationFrame(autoScrollTick)
+        state.geometry = createAgendaDragGeometry(pageRoot, scheduleDragVisuals)
       }
 
       event.preventDefault()
-      // Paint the ghost in the pointer event itself. The RAF remains useful
-      // for auto-scroll, but no longer adds a visible frame of drag latency.
-      if (state.ghost) {
-        state.ghost.style.transform = `translate3d(${state.clientX - state.ghostOffsetX}px, ${state.clientY - state.ghostOffsetY}px, 0) scale(1.012)`
-        setActiveSlot(chooseAgendaSlot(slots(), state.clientX, state.clientY))
-      }
+      // A burst of moves schedules one paint/hit-test; release reads final coordinates independently.
       scheduleDragVisuals()
     }
 
     const onPointerUp = (event) => {
       const state = dragRef.current
-      if (!state) return
+      if (!state || event.pointerId !== state.pointerId) return
       if (!state.active) {
         resetDrag()
         return
@@ -580,12 +568,31 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
       event.preventDefault()
       // O requestAnimationFrame da pre-visualizacao pode estar um quadro atrasado.
       // A soltura sempre deve usar a posicao final do ponteiro como fonte de verdade.
-      const slot = chooseAgendaSlot(slots(), event.clientX, event.clientY) || state.slot
+      const slot = chooseAgendaSlot(slots(), event.clientX, event.clientY)
       const time = slotTimeFromAria(slot)
       const id = state.id
       lastDragAtRef.current = Date.now()
       settleDrop(state, slot)
-      if (id && time) void moveAppointment(id, time, slot?.dataset.responsibleStaffKey, slot?.dataset.responsibleStaffName)
+      if (!id || !time || pendingMoves.has(id)) return
+      // The native grid is owned by the confirmed list. Show a pending footprint at
+      // the destination without editing native appointments, capacity, or payments.
+      const pet = state.card.querySelector('.yuisync-card-pet')?.textContent?.trim() || ''
+      const label = `Salvando ${time}${pet ? ' · ' + pet : ''}…`
+      const receipt = { clear() {
+        if (slot.dataset.yuisyncPendingId === id) {
+          delete slot.dataset.yuisyncPendingId
+          delete slot.dataset.yuisyncDropCommitting
+        }
+        if (state.card.dataset.yuisyncMovePending === id) delete state.card.dataset.yuisyncMovePending
+      } }
+      pendingMoves.set(id, receipt)
+      slot.dataset.yuisyncPendingId = id
+      slot.dataset.yuisyncDropCommitting = label
+      state.card.dataset.yuisyncMovePending = id
+      void moveAppointment(id, time, slot?.dataset.responsibleStaffKey, slot?.dataset.responsibleStaffName).finally(() => {
+        receipt.clear()
+        if (pendingMoves.get(id) === receipt) pendingMoves.delete(id)
+      })
     }
 
     const onClickCapture = (event) => {
@@ -636,6 +643,7 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
       if (!activeTenantId || event.detail?.tenantId !== activeTenantId || event.detail?.moduleId !== 'petshop') return
       reloadBudget.attempts = 0
       if (error && !loading && !reloadBudget.pending && isDailyAgenda()) void load({ date: selectedDate })
+      else scheduleOperationalReload() // a valid no-op event need not trigger a React render
     }
     window.addEventListener('yuisync:appointments-sync', onLocalMutation)
     syncCards()
@@ -659,11 +667,16 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
     pageRoot.addEventListener('click', onClick)
     document.addEventListener('pointermove', onPointerMove, { passive: false })
     document.addEventListener('pointerup', onPointerUp, { passive: false })
-    document.addEventListener('pointercancel', resetDrag)
+    const onPointerCancel = event => { if (dragRef.current?.pointerId === event.pointerId) resetDrag() }
+    document.addEventListener('pointercancel', onPointerCancel)
     document.addEventListener('change', onChange)
 
     return () => {
       disposed = true
+      for (const [timer, clearEnding] of endingGhosts) {
+        window.clearTimeout(timer)
+        clearEnding()
+      }
       window.removeEventListener('yuisync:appointments-sync', onLocalMutation)
       if (syncFrame) cancelAnimationFrame(syncFrame)
       stopDragMove()
@@ -674,12 +687,20 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
       pageRoot.removeEventListener('click', onClick)
       document.removeEventListener('pointermove', onPointerMove)
       document.removeEventListener('pointerup', onPointerUp)
-      document.removeEventListener('pointercancel', resetDrag)
+      document.removeEventListener('pointercancel', onPointerCancel)
       document.removeEventListener('change', onChange)
       resetDrag()
       pageRoot.querySelectorAll('[data-yuisync-resolved-actions], [data-yuisync-print-day]').forEach((node) => node.remove())
     }
-  }, [activeTenantId, agendaPeriod, loading, error, reloadBudget, cancelAppointment, completeAppointment, completingId, load, moveAppointment, operationalAppointments, printAppointment, printDay, selectedDate, statusBadge, storeSettings?.petshop_service_durations, transportOptions])
+  }, [activeTenantId, agendaPeriod, loading, error, reloadBudget, cancelAppointment, completeAppointment, pendingMoves, load, moveAppointment, operationalAppointments, printAppointment, printDay, selectedDate, statusBadge, storeSettings?.petshop_service_durations, transportOptions])
+
+  useEffect(() => {
+    for (const button of document.querySelectorAll('.page [data-yuisync-action="complete"]')) {
+      button.disabled = Boolean(completingId)
+      if (completingId && button.closest('[data-yuisync-appointment-id]')?.dataset.yuisyncAppointmentId === String(completingId)) button.setAttribute('aria-busy','true')
+      else button.removeAttribute('aria-busy')
+    }
+  }, [completingId])
 
   return notice ? (
     <button

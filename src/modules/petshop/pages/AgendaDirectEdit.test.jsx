@@ -14,8 +14,8 @@ vi.mock('../../../shared/hooks/useAppointments', () => ({ useAppointments: () =>
   statusBadge: status => ({ label: status === 'concluido' ? 'Concluído' : 'Agendado', cls: '' }),
 }) }))
 vi.mock('../../../shared/hooks/useClients', () => ({ useClients: () => ({ clients: [], load: mocks.load, search: vi.fn() }) }))
-vi.mock('../hooks/usePetshopAdvanced', () => ({ usePetshopAdvanced: () => ({ loadPetshopServices: mocks.loadServices }) }))
-vi.mock('../hooks/useCatalogPlans', () => ({ useCatalogPlans: () => ({ loadSubscriptions: mocks.loadSubscriptions }) }))
+vi.mock('../hooks/usePetshopAdvanced', () => ({ usePetshopServiceReader: () => mocks.loadServices }))
+vi.mock('../hooks/useSubscriptionReader', () => ({ useSubscriptionReader: () => mocks.loadSubscriptions }))
 vi.mock('../../../context/ModuleContext', () => ({ useModuleCtx: () => ({ activeModuleId: 'petshop' }) }))
 vi.mock('../../../context/AuthContext', () => ({ useAuthCtx: () => ({ storeSettings: {
   petshop_operational_staff: [{ key: 'a', name: 'Ana', active: true }, { key: 'b', name: 'Bia', active: true }],
@@ -93,4 +93,43 @@ it('salvar como concluído pede OK uma vez e usa o card na própria Agenda após
   await waitFor(()=>expect(open).toHaveBeenCalledWith(expect.objectContaining({id:'appt',status:'concluido'}), {reconciled:true}))
   expect(confirm).toHaveBeenCalledTimes(2); expect(mocks.update).toHaveBeenCalledOnce(); expect(setPage).not.toHaveBeenCalled()
   confirm.mockRestore()
+})
+
+it('uma alteração só da observação não envia os serviços, preço nem situação carregados anteriormente', async () => {
+  mocks.appointments[0].notes = 'Nota antiga'
+  mocks.update.mockResolvedValue(mocks.appointments[0])
+  const { container } = render(<AgendaPage/>)
+  await waitFor(() => expect(mocks.loadServices).toHaveBeenCalled())
+  fireEvent.click(container.querySelector('[data-yuisync-native-appointment-id="appt"] .yuisync-card-content'))
+  fireEvent.change(screen.getByLabelText('Observacoes do agendamento'), { target: { value: 'Nota nova' } })
+  fireEvent.click(screen.getByRole('button', { name: /Salvar/ }))
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledWith('appt', {
+    notes: 'Nota nova', expected_notes: 'Nota antiga', expected_pet_id: 'pet',
+  }))
+})
+
+it('conciliação pendente não abre pagamento e não permite reenviar o formulário de conclusão', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  try {
+    const pending = Object.assign(new Error('Atendimento concluído. Conciliação pendente.'), { completionCommitted: true })
+    mocks.update.mockRejectedValueOnce(pending)
+    const open = vi.fn()
+    const { container } = render(<AgendaPage onOpenPayment={open}/>)
+    await waitFor(() => expect(mocks.loadServices).toHaveBeenCalled())
+    fireEvent.click(container.querySelector('[data-yuisync-native-appointment-id="appt"] .yuisync-card-content'))
+    fireEvent.change(screen.getByLabelText('Status do agendamento'), {target:{value:'concluido'}})
+    fireEvent.click(screen.getByRole('button',{name:/Salvar/}))
+    await screen.findByText(pending.message)
+    expect(screen.getByRole('button',{name:/Salvar/})).toBeDisabled()
+    expect(open).not.toHaveBeenCalled()
+  } finally { confirm.mockRestore() }
+})
+
+it('em atendimento pendente, mesmo total zero abre conferência sem presumir pacote conciliado', async () => {
+  const open = vi.fn()
+  mocks.appointments[0] = { ...mocks.appointments[0], status:'concluido', price:0, service_items:[], reconciliationPending:true }
+  render(<AgendaPage onOpenPayment={open}/>)
+  const checks = await screen.findAllByRole('button',{name:'Conferir atendimento'})
+  fireEvent.click(checks[0])
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({id:'appt'}), {reconciled:false})
 })

@@ -54,7 +54,7 @@ export default function AgendaPaymentDialog({ tenantId, appointment, reconciled 
       setPaymentUncertain(unresolved)
       // PATCH completion already reconciles packages and returns the refreshed row.
       // Historical reopen and newly created completed rows still require the targeted check.
-      const resolved = sale || unresolved || reconciled ? row : await reconcileCheckoutAppointment(row)
+      const resolved = sale || unresolved || reconciled ? row : await reconcileCheckoutAppointment(row, { requireConfirmed: appointment.reconciliationPending === true })
       if (current) {
         const totals = appointmentCheckoutTotals(resolved, options)
         setState({ appointment: resolved, totals, sale })

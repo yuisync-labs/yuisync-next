@@ -1,4 +1,4 @@
-import { useDeferredValue, useMemo, useRef, useState, useEffect } from 'react'
+import { memo, useCallback, useDeferredValue, useMemo, useRef, useState, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Calendar, CalendarPlus, Plus, Search,
@@ -12,8 +12,8 @@ import { useAuthCtx }      from '../../../context/AuthContext'
 import { Card } from '../../../components/ui'
 import { fmtCurrency, todayISO } from '../../../lib/supabase'
 import { printThermalReceipt } from '../../../lib/agendaReceiptPrint'
-import { usePetshopAdvanced } from '../hooks/usePetshopAdvanced'
-import { useCatalogPlans } from '../hooks/useCatalogPlans'
+import { usePetshopServiceReader } from '../hooks/usePetshopAdvanced'
+import { useSubscriptionReader } from '../hooks/useSubscriptionReader'
 import { listAppointmentsCommand } from '../lib/appointmentCommands'
 import {
   activeSubscriptionsForClient,
@@ -100,13 +100,14 @@ const getAppointmentServiceGroup = (appointment, services = SERVICES) =>
 const serviceOptionsForGroup = (group, services = SERVICES) =>
   serviceOptionsForAppointmentGroup(services || SERVICES, group)
 
+const agendaTimeFormatter = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' })
+const formatAgendaTime = (date) => Number.isFinite(date.getTime()) ? agendaTimeFormatter.format(date) : 'Invalid Date'
 const fmtAppointmentInterval = (appt) => {
   if (!appt?.scheduled_at) return '-'
   const start = new Date(appt.scheduled_at)
   const duration = Math.max(15, Number(appt.duration_min || 60))
   const end = new Date(start.getTime() + duration * 60 * 1000)
-  const f = (d) => d.toLocaleTimeString('pt-BR', { hour:'2-digit', minute:'2-digit' })
-  return `${f(start)} - ${f(end)}`
+  return `${formatAgendaTime(start)} - ${formatAgendaTime(end)}`
 }
 
 const motodogAddressText = (appt) => appointmentTransportAddress(appt)
@@ -381,7 +382,7 @@ function ReceiptModal({ appt, onClose, serviceLabel, staffById = new Map() }) {
 }
 
 // ── Modal de Agendamento ──────────────────────────────────────────────────────
-export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRepeat, repeatNotice, onReceipt, loadPetPackages, onManagePets, pets, services = SERVICES, subscriptions = [], staff = [], deliveryStaff = [], transportOptions = [], onSearchClients, onRefreshDirectory, directoryLoading = false, directoryError, appointments = [], slotCapacity = MANUAL_SLOT_CAPACITY }) {
+export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRepeat, repeatNotice, onReceipt, loadPetPackages, onManagePets, pets, services = SERVICES, subscriptions = [], staff = [], deliveryStaff = [], transportOptions = [], onSearchClients, onOpenDirectory, onRefreshDirectory, directoryLoading = false, directoryError, appointments = [], slotCapacity = MANUAL_SLOT_CAPACITY }) {
   const isEdit = !!appt?.id
   const repeating = Boolean(appt?.repeatFrom)
   const now = new Date()
@@ -438,10 +439,17 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
     transport_city: isEdit || repeating ? appt?.motodog?.city || '' : '',
     transport_reference: isEdit || repeating ? appt?.motodog?.reference || '' : '',
   })
+  const initialEdit = useRef({ id: appt?.id, form })
+  const [completionCommitted, setCompletionCommitted] = useState(false)
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
   const [err, setErr] = useState('')
   const [clientPickerOpen, setClientPickerOpen] = useState(() => !form.pet_id)
+  useEffect(() => {
+    // Existing appointments already carry their pet. A notes edit must not
+    // paginate every customer; only the actual chooser needs that directory.
+    if (clientPickerOpen) void onOpenDirectory?.()
+  }, [clientPickerOpen, onOpenDirectory])
   const [selectedClient, setSelectedClient] = useState(() => appt?.pets || null)
   const [remoteSearch, setRemoteSearch] = useState(null)
   const [pendingTutorPets, setPendingTutorPets] = useState([])
@@ -702,7 +710,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
   }
 
   async function handleSubmit() {
-    if (savingRef.current || packagePending || packageFailed) return
+    if (completionCommitted || savingRef.current || packagePending || packageFailed) return
     if (form.transport_choice === 'package') return setErr('Confirme a tarifa do MotoDog sugerido ou escolha Cliente traz e busca.')
     if (!form.pet_id) return setErr('Selecione um cliente/pet')
     if (!form.service_codes.length) return setErr('Selecione pelo menos um servico')
@@ -746,10 +754,22 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
         transport_reference: isMotodogTransportMode(form.transport_mode) ? form.transport_reference || null : null,
         source: 'manual',
       }
-      const saved = isEdit ? await onUpdate(appt.id, payload) : await onCreate(payload)
+      // The note belongs to the pet that was visible when editing started.
+      // Do not serialize stale catalog prices, services or a lifecycle state
+      // merely because the operator typed in the observations field.
+      const baseline = initialEdit.current
+      const notesOnly = isEdit && baseline.id === appt.id && !durationOverride
+        && form.notes !== baseline.form.notes
+        && Object.keys(form).every(key => ['notes', 'notesFromProfile', 'pet_search'].includes(key)
+          || (key === 'service_codes' ? form[key].length === baseline.form[key].length && form[key].every((v, i) => v === baseline.form[key][i]) : form[key] === baseline.form[key]))
+      const change = notesOnly ? {
+        notes: form.notes, expected_notes: baseline.form.notes, expected_pet_id: baseline.form.pet_id,
+      } : payload
+      const saved = isEdit ? await onUpdate(appt.id, change) : await onCreate(payload)
       onClose()
       if (completing && saved?.status === 'concluido') onCompleted?.(saved, { reconciled: isEdit })
     } catch (error) {
+      if (error?.completionCommitted) setCompletionCommitted(true)
       setErr(error.message)
     } finally {
       savingRef.current = false
@@ -1193,7 +1213,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
                 </button>
               )}
               <button onClick={onClose} className="btn btn-secondary flex-1 justify-center">Descartar</button>
-              <button onClick={handleSubmit} disabled={saving || packagePending || packageFailed || serviceOptions.length === 0} className="btn btn-primary flex-1 justify-center shadow-lg">
+              <button onClick={handleSubmit} disabled={completionCommitted || saving || packagePending || packageFailed || serviceOptions.length === 0} className="btn btn-primary flex-1 justify-center shadow-lg">
                 {saving ? 'Confirmando...' : isEdit ? 'Salvar alteracoes' : 'Confirmar reserva'}
               </button>
             </div>
@@ -1218,7 +1238,7 @@ function KanbanCard({ appt, serviceLabel, statusBadge, onEdit, onStatus, onRecei
         </div>
         <div className="flex items-center gap-1 mt-0.5">
           {appt.status === 'concluido' && (
-            <button type="button" aria-label={needsPayment(appt) ? 'Receber atendimento' : 'Imprimir ficha'} onClick={() => onCompletedAction(appt)} className="text-muted hover:text-emerald-400" title={needsPayment(appt) ? 'Receber e lancar no caixa' : 'Imprimir ficha'}>
+            <button type="button" aria-label={appt.reconciliationPending ? 'Conferir atendimento' : needsPayment(appt) ? 'Receber atendimento' : 'Imprimir ficha'} onClick={() => onCompletedAction(appt)} className="text-muted hover:text-emerald-400" title={appt.reconciliationPending ? 'Conferir atendimento' : needsPayment(appt) ? 'Receber e lancar no caixa' : 'Imprimir ficha'}>
               {needsPayment(appt) ? <Wallet size={13}/> : <Receipt size={13}/>}
             </button>
           )}
@@ -1282,7 +1302,53 @@ function KanbanCard({ appt, serviceLabel, statusBadge, onEdit, onStatus, onRecei
 }
 
 // ── Página Principal ──────────────────────────────────────────────────────────
-export function AgendaTimelineView({
+const EMPTY_TRANSPORT_OPTIONS = []
+const AgendaTimelineCard = memo(function AgendaTimelineCard({ appt, assigned, serviceLabel, statusBadge, onEdit, onReceipt, transportOptions }) {
+  const sb = statusBadge(appt.status)
+  const billingPresentation = appointmentPackagePresentation(appt)
+  return (
+    <div
+      data-yuisync-native-agenda-card="true"
+      data-yuisync-native-appointment-id={String(appt.id)}
+      data-yuisync-card-kind={billingPresentation.cardKind}
+      data-yuisync-benefit-state={billingPresentation.benefitState || ''}
+      data-yuisync-requires-machine-number={String(appointmentRequiresGroomingMachineNumber(appt))}
+      className={`yuisync-agenda-card-surface relative w-full rounded-lg border p-2 text-left shadow-sm ${agendaCardTone(appt.status)}`}
+    >
+      <button type="button" onClick={() => onEdit(appt)} className="yuisync-card-content w-full text-left">
+        <div className="yuisync-card-header flex min-w-0 flex-wrap items-start gap-1">
+          <p className="yuisync-card-time shrink-0 whitespace-nowrap text-[10px] font-black leading-tight">{fmtAppointmentInterval(appt)}</p>
+          <span className={`yuisync-card-status badge ${sb.cls} max-w-full truncate text-[9px]`}>{sb.label}</span>
+        </div>
+        <div className="yuisync-card-body min-w-0">
+          <p className="yuisync-card-pet truncate text-xs font-bold text-text">{appt.pets?.pet_name || 'Pet'}</p>
+          <p className="yuisync-card-tutor truncate text-[11px] font-semibold text-text/90">Tutor: {appt.pets?.owner_name || 'Cliente'}</p>
+          <div className="yuisync-card-service flex items-center justify-between gap-2 text-[10px] text-muted">
+            <span className="truncate">{serviceLabel(appt)}</span>
+            <AgendaBillingLabel appointment={appt} transportOptions={transportOptions}/>
+          </div>
+          <MotodogAgendaInfo appt={appt} compact/>
+          <p className={`yuisync-card-responsible truncate text-[10px] ${assigned ? "text-muted" : "text-amber-300"}`}>
+            {assigned ? `Resp.: ${assigned.name}` : appt.responsible_staff_name ? `Resp.: ${appt.responsible_staff_name}` : 'Sem responsavel'}
+          </p>
+        </div>
+      </button>
+      {appt.status === 'concluido' && (
+        <button
+          type="button"
+          aria-label="Imprimir ficha do agendamento"
+          title="Imprimir ficha 80 mm"
+          onClick={() => onReceipt(appt)}
+          className="absolute right-1.5 top-1.5 rounded-md bg-black/20 p-1 text-emerald-300 hover:bg-black/35"
+        >
+          <Receipt size={11}/>
+        </button>
+      )}
+    </div>
+  )
+})
+
+export const AgendaTimelineView = memo(function AgendaTimelineView({
   days,
   selectedDate,
   appointments,
@@ -1298,20 +1364,23 @@ export function AgendaTimelineView({
   onCreateAt,
   onSelectDate,
   slotCapacity = MANUAL_SLOT_CAPACITY,
-  transportOptions = [],
+  transportOptions = EMPTY_TRANSPORT_OPTIONS,
 }) {
   const selectedKey = isoDate(selectedDate)
+  const isDaily = days.length === 1
   const hours = useMemo(() => {
+    if (isDaily) return []
     const appointmentHours = (appointments || [])
       .map((appt) => localHour(appt.scheduled_at))
       .filter((hour) => hour >= 0 && hour <= 23)
     const min = Math.min(AGENDA_HOURS[0], ...(appointmentHours.length ? appointmentHours : [AGENDA_HOURS[0]]))
     const max = Math.max(AGENDA_HOURS[AGENDA_HOURS.length - 1], ...(appointmentHours.length ? appointmentHours : [AGENDA_HOURS[AGENDA_HOURS.length - 1]]))
     return Array.from({ length: max - min + 1 }, (_, index) => min + index)
-  }, [appointments])
+  }, [appointments, isDaily])
 
   const bySlot = useMemo(() => {
     const map = new Map()
+    if (isDaily) return map
     ;(appointments || []).forEach((appt) => {
       appointmentHourSlotKeys(appt).forEach((key) => {
         const list = map.get(key) || []
@@ -1321,54 +1390,13 @@ export function AgendaTimelineView({
     })
     map.forEach((list) => list.sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at)))
     return map
-  }, [appointments])
+  }, [appointments, isDaily])
 
-  const appointmentCard = (appt) => {
-    const sb = statusBadge(appt.status)
-    const assigned = staffById.get(appt.responsible_staff_key)
-    const billingPresentation = appointmentPackagePresentation(appt)
-    return (
-      <div
-        key={appt.id}
-        data-yuisync-native-agenda-card="true"
-        data-yuisync-native-appointment-id={String(appt.id)}
-        data-yuisync-card-kind={billingPresentation.cardKind}
-        data-yuisync-benefit-state={billingPresentation.benefitState || ''}
-        data-yuisync-requires-machine-number={String(appointmentRequiresGroomingMachineNumber(appt))}
-        className={`yuisync-agenda-card-surface relative w-full rounded-lg border p-2 text-left shadow-sm ${agendaCardTone(appt.status)}`}
-      >
-        <button type="button" onClick={() => onEdit(appt)} className="yuisync-card-content w-full text-left">
-          <div className="yuisync-card-header flex min-w-0 flex-wrap items-start gap-1">
-            <p className="yuisync-card-time shrink-0 whitespace-nowrap text-[10px] font-black leading-tight">{fmtAppointmentInterval(appt)}</p>
-            <span className={`yuisync-card-status badge ${sb.cls} max-w-full truncate text-[9px]`}>{sb.label}</span>
-          </div>
-          <div className="yuisync-card-body min-w-0">
-            <p className="yuisync-card-pet truncate text-xs font-bold text-text">{appt.pets?.pet_name || 'Pet'}</p>
-            <p className="yuisync-card-tutor truncate text-[11px] font-semibold text-text/90">Tutor: {appt.pets?.owner_name || 'Cliente'}</p>
-            <div className="yuisync-card-service flex items-center justify-between gap-2 text-[10px] text-muted">
-              <span className="truncate">{serviceLabel(appt)}</span>
-              <AgendaBillingLabel appointment={appt} transportOptions={transportOptions}/>
-            </div>
-            <MotodogAgendaInfo appt={appt} compact/>
-            <p className={`yuisync-card-responsible truncate text-[10px] ${assigned ? "text-muted" : "text-amber-300"}`}>
-              {assigned ? `Resp.: ${assigned.name}` : appt.responsible_staff_name ? `Resp.: ${appt.responsible_staff_name}` : 'Sem responsavel'}
-            </p>
-          </div>
-        </button>
-        {appt.status === 'concluido' && (
-          <button
-            type="button"
-            aria-label="Imprimir ficha do agendamento"
-            title="Imprimir ficha 80 mm"
-            onClick={() => onReceipt(appt)}
-            className="absolute right-1.5 top-1.5 rounded-md bg-black/20 p-1 text-emerald-300 hover:bg-black/35"
-          >
-            <Receipt size={11}/>
-          </button>
-        )}
-      </div>
-    )
-  }
+  const appointmentCard = (appt) => (
+    <AgendaTimelineCard key={appt.id} appt={appt} assigned={staffById.get(appt.responsible_staff_key)}
+      serviceLabel={serviceLabel} statusBadge={statusBadge} onEdit={onEdit} onReceipt={onReceipt}
+      transportOptions={transportOptions}/>
+  )
 
   if (days.length === 1) {
     const day = days[0]
@@ -1464,6 +1492,7 @@ export function AgendaTimelineView({
                     return (
                       <div
                         key={appt.id}
+                        data-agenda-placement={`${startMinute}:${endMinute}:${lane}:${laneCount}:${laneSpan}`}
                         className="absolute z-10 overflow-hidden rounded-lg"
                         style={{
                           top,
@@ -1510,9 +1539,9 @@ export function AgendaTimelineView({
                         <CalendarPlus size={14}/>
                       </button>
                     )}
-                    {appt.status === 'concluido' && needsPayment?.(appt) && (
+                    {appt.status === 'concluido' && (appt.reconciliationPending || needsPayment?.(appt)) && (
                       <button type="button" onClick={() => onCompletedAction?.(appt)}
-                        aria-label={`Ver pagamento de ${appt.pets?.pet_name || 'Pet'}`}
+                        aria-label={appt.reconciliationPending ? 'Conferir atendimento' : `Ver pagamento de ${appt.pets?.pet_name || 'Pet'}`}
                         className="shrink-0 rounded-md p-1.5 text-amber-300 hover:bg-amber-500/15" title="Ver pagamento">
                         <Wallet size={13}/>
                       </button>
@@ -1651,14 +1680,14 @@ export function AgendaTimelineView({
       </div>
     </div>
   )
-}
+})
 
 export default function AgendaPage({ setPage, onOpenPayment, selectedDate: controlledDate, onSelectDate, agendaPeriod: controlledAgendaPeriod, onAgendaPeriodChange, onRefresh }) {
   const { appointments, loading, load, create, update, updateStatus, remove, serviceLabel: legacyServiceLabel, statusBadge } =
     useAppointments()
   const { clients: pets, ensureDirectory, loading: directoryLoading, error: directoryError, search: searchPets } = useClients({ syncPetshopDirectory: true })
-  const { loadPetshopServices } = usePetshopAdvanced()
-  const { loadSubscriptions } = useCatalogPlans()
+  const loadPetshopServices = usePetshopServiceReader()
+  const loadSubscriptions = useSubscriptionReader()
   const { activeTenantId, storeSettings } = useAuthCtx()
   const currentTenant = useRef(activeTenantId)
   currentTenant.current = activeTenantId
@@ -1691,20 +1720,24 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
 
   const staffById = useMemo(() => new Map((staff || []).map((person) => [person.key, person])), [staff])
   const transportOptions = useMemo(() => normalizeTransportOptions(storeSettings), [storeSettings])
-  const needsPayment = (appointment) => appointmentNeedsPayment(appointment, transportOptions)
-  const handleCompletedAction = (appointment, options) => {
+  const needsPayment = useCallback((appointment) => appointmentNeedsPayment(appointment, transportOptions), [transportOptions])
+  const handleCompletedAction = useCallback((appointment, options) => {
     if (!appointment) return
+    if (appointment.reconciliationPending) {
+      onOpenPayment?.(appointment, { reconciled: false })
+      return
+    }
     const totals = appointmentCheckoutTotals(appointment, transportOptions)
     if (totals.total <= 0.005) {
       setReceipt(appointment)
       return
     }
     onOpenPayment?.(appointment, options)
-  }
-  const serviceLabel = (value) => {
+  }, [onOpenPayment, transportOptions])
+  const serviceLabel = useCallback((value) => {
     if (value && typeof value === 'object') return appointmentServiceLabel(value, agendaServices)
     return serviceLabelFallback(value, agendaServices) || legacyServiceLabel(value)
-  }
+  }, [agendaServices, legacyServiceLabel])
   const weekStart = useMemo(() => startOfWeek(selectedDate), [selectedDate])
   const weekDays = useMemo(() => Array.from({ length: 7 }, (_, index) => addDays(weekStart, index)), [weekStart])
   const weekEnd = useMemo(() => addDays(weekStart, 6), [weekStart])
@@ -1716,13 +1749,6 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
     loadPetshopServices().then((items) => setAgendaServices(asAgendaServices(items))).catch((err) => console.warn('Falha ao carregar servicos:', err))
   }, [loadPetshopServices])
 
-  // Calendar rows already include their pet/tutor. Only a booking form needs
-  // the complete directory (grouped pets, notes, weight, and local searches).
-  const formOpen = Boolean(modal)
-  useEffect(() => {
-    if (formOpen) void ensureDirectory?.()
-  }, [formOpen, ensureDirectory])
-
   // Selecting another day inside the displayed week changes the highlight,
   // not the requested range. Keep the network effect keyed by that range.
   const requestStart = isoDate(view === 'agenda' ? agendaStart : selectedDate)
@@ -1732,25 +1758,28 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
     load({ ...range, status: filterStatus || undefined })
   }, [filterStatus, view, requestStart, requestEnd, load])
 
-  const tabbedAppointments = appointments.filter((appointment) =>
-    getAppointmentServiceGroup(appointment, agendaServices) === activeAgendaTab
-  )
-  const tabCounts = AGENDA_TABS.reduce((acc, tab) => ({
-    ...acc,
-    [tab.id]: appointments.filter((appointment) => getAppointmentServiceGroup(appointment, agendaServices) === tab.id).length,
-  }), {})
+  const appointmentsByTab = useMemo(() => {
+    const groups = new Map()
+    for (const row of appointments) {
+      const group = getAppointmentServiceGroup(row, agendaServices)
+      if (!groups.has(group)) groups.set(group, [])
+      groups.get(group).push(row)
+    }
+    return groups
+  }, [appointments, agendaServices])
 
-  const displayed = tabbedAppointments.filter(a => {
-    if (!search) return true
+  const displayed = useMemo(() => {
+    const rows = appointmentsByTab.get(activeAgendaTab) || []
+    if (!search) return rows
     const q = search.toLowerCase()
-    return (
+    return rows.filter(a =>
       a.pets?.pet_name?.toLowerCase().includes(q) ||
       a.pets?.owner_name?.toLowerCase().includes(q) ||
       serviceLabel(a).toLowerCase().includes(q) ||
       (staffById.get(a.responsible_staff_key)?.name || a.responsible_staff_name || '').toLowerCase().includes(q)
     )
-  })
-  const stats = buildAgendaStats(displayed, selectedDate, agendaServices)
+  }, [appointmentsByTab, activeAgendaTab, search, serviceLabel, staffById])
+  const stats = useMemo(() => buildAgendaStats(displayed, selectedDate, agendaServices), [displayed, selectedDate, agendaServices])
 
   const isToday = isoDate(selectedDate) === todayISO()
   const reloadCurrentView = () => {
@@ -1760,7 +1789,7 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
     }
     load({ date: isoDate(selectedDate), status: filterStatus || undefined })
   }
-  const openSlotModal = (day, timeOrHour, responsibleStaffKey = '') => {
+  const openSlotModal = useCallback((day, timeOrHour, responsibleStaffKey = '') => {
     const time = typeof timeOrHour === 'number'
       ? `${String(timeOrHour).padStart(2, '0')}:00`
       : String(timeOrHour || '08:00')
@@ -1770,8 +1799,8 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
       time,
       responsible_staff_key: responsibleStaffKey,
     })
-  }
-  const openRepeat = async (appointment) => {
+  }, [activeAgendaTab])
+  const openRepeat = useCallback(async (appointment) => {
     const scope = activeTenantId
     const previous = new Date(appointment.scheduled_at || '')
     const petId = appointment.pet_id || appointment.pets?.id
@@ -1819,7 +1848,7 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
       responsible_staff_key: appointment.responsible_staff_key,
       motodog,
     })
-  }
+  }, [activeTenantId, agendaServices, transportOptions])
 
   async function createRepeat(payload) {
     const scope = modal.tenantId
@@ -1920,7 +1949,7 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
               <Icon size={14}/>
               {tab.label}
               <span className={`rounded-full px-2 py-0.5 text-[10px] ${active ? 'bg-gray-950/15' : 'bg-white/8 text-muted'}`}>
-                {tabCounts[tab.id] || 0}
+                {appointmentsByTab.get(tab.id)?.length || 0}
               </span>
             </button>
           )
@@ -2012,7 +2041,7 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
           serviceLabel={serviceLabel}
           statusBadge={statusBadge}
           staffById={staffById}
-          onEdit={(appointment) => setModal(appointment)}
+          onEdit={setModal}
           onReceipt={setReceipt}
           onCompletedAction={handleCompletedAction}
           onRepeat={activeTenantId ? openRepeat : undefined}
@@ -2064,8 +2093,8 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
                             <Edit2 size={13}/>
                           </button>
                           {a.status === 'concluido' && (
-                            <button type="button" aria-label={needsPayment(a) ? 'Receber atendimento' : 'Imprimir ficha'} onClick={() => handleCompletedAction(a)}
-                              className={`btn btn-ghost btn-sm btn-icon border ${needsPayment(a) ? 'text-amber-400 border-amber-500/20' : 'text-emerald-400 border-emerald-500/20'}`} title={needsPayment(a) ? 'Receber e lancar no caixa' : 'Imprimir ficha'}>
+                            <button type="button" aria-label={a.reconciliationPending ? 'Conferir atendimento' : needsPayment(a) ? 'Receber atendimento' : 'Imprimir ficha'} onClick={() => handleCompletedAction(a)}
+                              className={`btn btn-ghost btn-sm btn-icon border ${needsPayment(a) ? 'text-amber-400 border-amber-500/20' : 'text-emerald-400 border-emerald-500/20'}`} title={a.reconciliationPending ? 'Conferir atendimento' : needsPayment(a) ? 'Receber e lancar no caixa' : 'Imprimir ficha'}>
                               {needsPayment(a) ? <Wallet size={13}/> : <Receipt size={13}/>}
                             </button>
                           )}
@@ -2142,6 +2171,7 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
           deliveryStaff={deliveryStaff}
           transportOptions={transportOptions}
           onSearchClients={searchPets}
+          onOpenDirectory={ensureDirectory}
           onRefreshDirectory={ensureDirectory ? () => ensureDirectory(true) : undefined}
           directoryLoading={directoryLoading}
           directoryError={directoryError}

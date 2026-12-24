@@ -54,4 +54,33 @@ it('derives cycle end only from dated, complete, non-backfilled ledger entries o
   await db.prepare("UPDATE subscription_benefit_allocations SET state='released' WHERE tenant_id=?1 AND id='op1'").bind(tenant).run()
   await db.prepare(`UPDATE client_subscriptions SET benefit_ledger_base_used_json='{"banho":1}' WHERE tenant_id=?1 AND id='s'`).bind(tenant).run()
   expect((await read()).cycle_completed_at).toBeNull() // manual unit's date is unknown
+  // At 99 subscriptions the previous aggregation bound 101 SQL variables.
+  // Include an actual allocation either side of the chunk boundary, retain
+  // inactive history, and use the real local D1/authenticated handler.
+  async function seedRange(start: number, end: number) {
+    await db.prepare(`WITH RECURSIVE ids(i) AS (SELECT ?2 UNION ALL SELECT i+1 FROM ids WHERE i<?3)
+      INSERT INTO client_subscriptions(tenant_id,module_id,id,plan_id,client_id,status,started_at_ms,created_at_ms,updated_at_ms)
+      SELECT ?1,'petshop',printf('cycle-%04d',i),'p','c',CASE WHEN i%2=0 THEN 'expired' ELSE 'active' END,i,i,i FROM ids`).bind(tenant,start,end).run()
+  }
+  async function readAll() {
+    const response = await handlePetshopPlansApiRequest(new Request('https://edge.test/api/petshop/subscriptions?cycle_dates=1', {
+      headers: {cookie,'x-tenant-id': tenant,'x-module-id':'petshop'},
+    }),runtime)
+    expect(response?.status).toBe(200)
+    return (await response!.json<{subscriptions: {id:string;status:string;services_reserved:Record<string,number>;services_consumed:Record<string,number>}[]}>()).subscriptions
+  }
+  await seedRange(1,97)
+  expect(await readAll()).toHaveLength(98)
+  await seedRange(98,98)
+  expect(await readAll()).toHaveLength(99)
+  await seedRange(99,1025)
+  await db.batch(['cycle-1025','cycle-0001'].map((id,i)=>db.prepare(`INSERT INTO subscription_benefit_allocations(
+    tenant_id,module_id,id,subscription_id,appointment_id,appointment_service_position,benefit_key,state,operation_key,created_at_ms,updated_at_ms)
+    VALUES(?1,'petshop',?2,?2,'a',?3,'banho','reserved',?2,1,1)`).bind(tenant,id,i+10)))
+  const all=await readAll()
+  expect(new Set(all.map(s=>s.id)).size).toBe(1026)
+  for(const id of ['cycle-0001','cycle-1025']) expect(all.find(s=>s.id===id)?.services_reserved).toEqual({banho:1})
+  expect(all.find(s=>s.id==='cycle-0002')?.status).toBe('expired')
+  expect(all.find(s=>s.id==='s')?.services_consumed).toEqual({banho:1})
+
 })

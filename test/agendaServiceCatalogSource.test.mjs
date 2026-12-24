@@ -30,7 +30,7 @@ test('area configurada vence inferencia e metadados permanecem normalizados', as
 })
 
 test('hook antigo fica preservado como nucleo sem duplicar implementacao', async () => {
-  const loader = await read('src/modules/petshop/hooks/usePetshopAdvanced.js')
+  const loader = await read('src/modules/petshop/hooks/usePetshopOperations.js')
   const core = await read('src/modules/petshop/hooks/usePetshopAdvancedCore.js')
 
   assert.match(loader, /usePetshopAdvanced as usePetshopAdvancedCore/)

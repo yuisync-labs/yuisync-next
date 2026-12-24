@@ -8,8 +8,8 @@ const mocks = vi.hoisted(() => ({ store: {}, pets: [], load: vi.fn().mockResolve
 vi.mock('../../../context/ModuleContext', () => ({ useModuleCtx: () => ({activeModuleId: 'petshop'}) }))
 vi.mock('../../../context/AuthContext', () => ({ useAuthCtx: () => ({activeTenantId: 'synthetic', storeSettings: mocks.store}) }))
 vi.mock('../../../shared/hooks/useClients', () => ({ useClients: () => ({ clients: mocks.pets, load: mocks.load, search: mocks.load }) }))
-vi.mock('../hooks/usePetshopAdvanced', () => ({ usePetshopAdvanced: () => ({loadPetshopServices: mocks.load}) }))
-vi.mock('../hooks/useCatalogPlans', () => ({ useCatalogPlans: () => ({loadSubscriptions: mocks.load}) }))
+vi.mock('../hooks/usePetshopAdvanced', () => ({ usePetshopServiceReader: () => mocks.load }))
+vi.mock('../hooks/useSubscriptionReader', () => ({ useSubscriptionReader: () => mocks.load }))
 vi.mock('../lib/appointmentCommands', async (load) => ({...await load(), listAppointmentsCommand: vi.fn()}))
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })

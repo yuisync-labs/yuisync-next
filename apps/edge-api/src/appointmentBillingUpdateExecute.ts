@@ -12,7 +12,7 @@ export async function executeBillingUpdate(env:CompatRuntimeBindings,payload:Rec
  let transport:D1PreparedStatement[]
  try{transport=await appointmentTransportStatements(env.DB,{tenantId:party.tenantId,moduleId:party.moduleId,appointmentId},payload,current.status,{nextVersion,marker})}catch(error){return transportCommandError(error)||json({code:'APPOINTMENT_TRANSPORT_FAILED'},500)}
  const statements:D1PreparedStatement[]=[
-  billingAppointmentUpdateStatement(env.DB,{tenantId:party.tenantId,moduleId:party.moduleId,appointmentId,version:Number(current.version),payload,items,allocations,billingType,now:marker}),
+  billingAppointmentUpdateStatement(env.DB,{tenantId:party.tenantId,moduleId:party.moduleId,appointmentId,petId:party.petId,clientId:party.clientId,version:Number(current.version),payload,items,allocations,billingType,now:marker}),
   env.DB.prepare(`DELETE FROM appointment_services WHERE tenant_id=?1 AND module_id=?2 AND appointment_id=?3 AND EXISTS(SELECT 1 FROM appointments a WHERE a.tenant_id=?1 AND a.module_id=?2 AND a.id=?3 AND a.version=?4 AND a.updated_at_ms=?5)`).bind(party.tenantId,party.moduleId,appointmentId,nextVersion,marker),
   ...items.map((item:any,position:number)=>guardedBillingServiceInsert(env.DB!,scope,item,position,covered.has(position))),
   ...billingUpdateAllocationStatements(env.DB,{...scope,allocations}),

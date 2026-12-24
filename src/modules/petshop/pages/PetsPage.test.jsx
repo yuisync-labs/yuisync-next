@@ -2,6 +2,7 @@ import React from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import PetsPage from './PetsPage'
+import { cardClasses } from '../../../components/ui/Card'
 
 const mocks = vi.hoisted(() => ({ remove: vi.fn(), load: vi.fn(), subscriptions: [], clientsError: null }))
 vi.mock('../../../shared/hooks/useClients', () => ({
@@ -15,7 +16,7 @@ vi.mock('../../../shared/hooks/useClients', () => ({
 vi.mock('../../../shared/hooks/useAppointments', () => ({
   useAppointments: () => ({ appointments: [], load: mocks.load, serviceLabel: () => '', statusBadge: () => ({}) }),
 }))
-vi.mock('../hooks/usePetshopAdvanced', () => ({
+vi.mock('../hooks/usePetshopOperations', () => ({
   usePetshopAdvanced: () => ({
     loadPlans: async () => [], loadClientSubscriptions: async () => mocks.subscriptions,
   }),
@@ -92,4 +93,18 @@ it('abre os detalhes como dialogo com todas as acoes e fecha por Escape', async 
   expect(screen.getByRole('button', { name: 'Remover pet' })).toBeInTheDocument()
   fireEvent.keyDown(dialog, { key: 'Escape' })
   expect(screen.queryByRole('dialog', { name: 'Detalhes de Rex' })).not.toBeInTheDocument()
+})
+
+it('mantém a tabela nativa de clientes e o tutor com seus pets ao alternar para a lista', async () => {
+  render(<PetsPage/>)
+  await waitFor(() => expect(mocks.load).toHaveBeenCalled())
+  fireEvent.click(screen.getByRole('button', { name: 'Visualizacao em lista' }))
+  const table = screen.getByRole('table')
+  expect(table).toHaveTextContent('Maria')
+  expect(table).toHaveTextContent('Rex')
+  expect(table).toHaveTextContent('Luna')
+  expect(table.parentElement.parentElement.className).toEqual(cardClasses({className: 'rounded-2xl! overflow-hidden'}))
+  expect(screen.getAllByRole('row')).toHaveLength(2)
+  fireEvent.click(screen.getByRole('button', { name: 'Luna' }))
+  expect(screen.getByRole('dialog', { name: 'Detalhes de Luna' })).toBeInTheDocument()
 })

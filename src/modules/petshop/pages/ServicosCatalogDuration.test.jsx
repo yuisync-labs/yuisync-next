@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import ServicosPage from './ServicosPage'
 
 const api = vi.hoisted(() => ({ loadPetshopServices: vi.fn(), savePetshopService: vi.fn() }))
-vi.mock('../hooks/usePetshopAdvanced', () => ({ usePetshopAdvanced: () => api }))
+vi.mock('../hooks/usePetshopOperations', () => ({ usePetshopAdvanced: () => api }))
 afterEach(cleanup)
 
 it('oferece 50 ao criar banho e não perde a duração depois de uma escolha manual', async () => {

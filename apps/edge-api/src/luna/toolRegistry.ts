@@ -84,10 +84,11 @@ const DEFINITIONS: readonly LunaToolDefinition[] = [
   },
   {
     name: 'get_package_eligibility',
-    description: 'Consulta benefícios de pacote ainda disponíveis para um serviço e cliente específicos.',
+    description: 'Consulta benefícios do pet e serviço indicados; sem pet retorna somente pacotes legados sem pet vinculado.',
     parameters: objectSchema({
       customer_id: stringProperty('ID exato do cliente.'),
       service_id: stringProperty('ID exato do serviço.'),
+      pet_id: stringProperty('ID do pet atendido para considerar pacotes individuais.'),
     }, ['customer_id', 'service_id']),
   },
   {
@@ -346,6 +347,7 @@ export function createLunaToolRegistry(database: D1Database): LunaToolRegistry {
       tenantId: context.tenantId,
       moduleId: context.moduleId,
       clientId: customerId,
+      petId: clean(args.pet_id,160) || null,
       serviceCode: service.code,
     })
     const benefits = candidates.results.map((row) => {
@@ -384,7 +386,7 @@ export function createLunaToolRegistry(database: D1Database): LunaToolRegistry {
     if (catalog.code || !catalog.items?.length) return { ok: false, code: catalog.code || 'SERVICE_NOT_FOUND', retryable: false }
     const machine=validateGroomingMachine(services.results,args.grooming_machine_no)
     if(!machine.ok)return{ok:false,code:machine.code,retryable:false,missing_fields:machine.code==='GROOMING_MACHINE_REQUIRED'?['grooming_machine_no']:[]}
-    const allocations = await automaticAllocations(database, { tenantId: context.tenantId, moduleId: context.moduleId, clientId: customerId }, catalog.items)
+    const allocations = await automaticAllocations(database, { tenantId: context.tenantId, moduleId: context.moduleId, clientId: customerId, petId }, catalog.items)
     const durationMinutes = services.results.reduce((sum, service) => sum + Number(service.default_duration_min || 0), 0)
     const availability = await validateScheduleAvailability({
       database, tenantId: context.tenantId, moduleId: context.moduleId, nowMs: lunaNow(context),

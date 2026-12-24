@@ -1,5 +1,6 @@
 import { Dog, Cat, Bird, Ghost, Fish, PawPrint } from 'lucide-react'
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { accessReadKey, pendingReadPool, readOnceWhilePending, retainReadPool } from './scopedPendingRead'
 import { supabase } from '../../lib/supabase'
 import { useModuleCtx } from '../../context/ModuleContext'
 import { useAuthCtx } from '../../context/AuthContext'
@@ -24,8 +25,9 @@ const TUTOR_FIELDS = [
   'owner_city', 'zip_code', 'client_notes',
 ]
 
-function publishPetshopClientChange(tenantId, change) {
-  for (const listener of petshopClientListeners) listener(tenantId, change)
+function publishPetshopClientChange(scope, change) {
+  scope.pool?.clear()
+  for (const listener of petshopClientListeners) listener(scope, change)
 }
 
 function applyPetshopClientChange(clients, { client, petId, tutorId, tutorUpdated }) {
@@ -35,7 +37,14 @@ function applyPetshopClientChange(clients, { client, petId, tutorId, tutorUpdate
     : null
   const updated = clients.map((pet) => {
     if (pet.id === client.id) return client
-    return tutor && pet.tutor_group_id === client.tutor_group_id ? { ...pet, ...tutor } : pet
+    if (!tutor || pet.tutor_group_id !== client.tutor_group_id) return pet
+    const merged = { ...pet, ...tutor }
+    // Same fields as the native clients API: the sibling keeps its own name and species.
+    const present = value => Boolean(String(value || '').trim())
+    merged.registration_status = !present(merged.owner_cpf) ? 'sem_cpf'
+      : !present(merged.owner_address) || !present(merged.owner_neighborhood) ? 'sem_endereco'
+      : [merged.owner_name, merged.phone, merged.owner_city, merged.pet_name, merged.species].every(present) ? 'completo' : 'pendente'
+    return merged
   })
   return updated.includes(client) ? updated : [client, ...updated]
 }
@@ -201,16 +210,22 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
   const [loading, setLoading]   = useState(false)
   const [error, setError]       = useState(null)
   const { activeModuleId }      = useModuleCtx()
-  const { activeTenantId }      = useAuthCtx()
-  const scope = JSON.stringify([activeTenantId, activeModuleId])
+  const { activeTenantId, session, profile } = useAuthCtx()
+  const accessKey = accessReadKey('client-directory', activeTenantId, activeModuleId, profile)
+  const scope = useMemo(() => ({ key: accessKey, session, pool: pendingReadPool(session, accessKey) }), [session, accessKey])
   const activeScope = useRef(scope)
   const pendingLoad = useRef(null)
   const fullDirectory = useRef(null)
   const clients = directory?.scope === scope ? directory.clients : EMPTY_CLIENTS
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const releasePool = retainReadPool(scope.pool)
     activeScope.current = scope
+    setDirectory(null)
+    setLoading(false)
+    setError(null)
     return () => {
+      releasePool()
       activeScope.current = null
       pendingLoad.current = null
       fullDirectory.current = null
@@ -229,28 +244,29 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
 
   useEffect(() => {
     if (!syncPetshopDirectory || activeModuleId !== 'petshop' || !activeTenantId) return
-    const syncClients = (tenantId, change) => {
-      if (tenantId !== activeTenantId) return
+    const syncClients = (source, change) => {
+      if (source.session !== scope.session || source.key !== scope.key) return
       pendingLoad.current?.changes.push(change)
       setClients((current) => applyPetshopClientChange(current, change))
     }
     petshopClientListeners.add(syncClients)
     return () => { petshopClientListeners.delete(syncClients) }
-  }, [activeModuleId, activeTenantId, setClients, syncPetshopDirectory])
+  }, [activeModuleId, activeTenantId, setClients, syncPetshopDirectory, scope])
 
   const load = useCallback(async (search = '', confirmDirectory = false) => {
-    if (!activeModuleId || activeScope.current !== scope) return
+    if (!activeModuleId || activeScope.current !== scope || (activeModuleId === 'petshop' && session === null)) return
     const loadRequest = { changes: [] }
     pendingLoad.current = loadRequest
     setLoading(true); setError(null)
     try {
       if (activeModuleId === 'petshop') {
-        const rows = await listClientPetsCommand({
+        const args = {
           tenantId: activeTenantId,
           moduleId: activeModuleId,
           search: sanitizeSearch(search),
           allPages: true,
-        })
+        }
+        const rows = await readOnceWhilePending(scope.pool, args, () => listClientPetsCommand(args))
         if (pendingLoad.current === loadRequest) {
           setClients(loadRequest.changes.reduce(applyPetshopClientChange, rows))
           if (confirmDirectory) return true
@@ -279,14 +295,21 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
       if (response.error) throw response.error
       if (pendingLoad.current === loadRequest) setClients((response.data || []).map(mapClientToPet))
     } catch (e) {
-      if (pendingLoad.current === loadRequest) setError(e.message)
+      if (pendingLoad.current === loadRequest) {
+        if ([401,403].includes(e?.status)) {
+          scope.pool?.clear()
+          fullDirectory.current = null
+          setDirectory(null)
+        }
+        setError(e.message)
+      }
     } finally {
       if (pendingLoad.current === loadRequest) {
         pendingLoad.current = null
         setLoading(false)
       }
     }
-  }, [activeModuleId, activeTenantId, scope, setClients])
+  }, [activeModuleId, activeTenantId, scope, setClients, session])
 
   // Opt-in, Agenda only. Keep the full, locally searchable result within
   // this mounted instance. Never share names or pending reads between shops.
@@ -312,7 +335,10 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
     const limit = Math.min(50, Math.max(1, Number(options.limit || 20)))
 
     if (activeModuleId === 'petshop') {
-      return listClientPetsCommand({ tenantId: activeTenantId, moduleId: activeModuleId, search: term, limit })
+      if (activeScope.current !== scope || session === null) return []
+      const args = { tenantId: activeTenantId, moduleId: activeModuleId, search: term, limit }
+      const rows = await readOnceWhilePending(scope.pool, args, () => listClientPetsCommand(args))
+      return activeScope.current === scope ? rows : []
     }
 
     const runSearch = (includePetFields = true) => runWithTenantFallback(activeTenantId, async (includeTenant) => {
@@ -334,7 +360,7 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
     }
     if (response.error) throw response.error
     return (response.data || []).map(mapClientToPet)
-  }, [activeModuleId, activeTenantId])
+  }, [activeModuleId, activeTenantId, scope, session])
 
   const getById = useCallback(async (id) => {
     if (activeModuleId === 'petshop') {
@@ -365,7 +391,7 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
     if (activeModuleId === 'petshop') {
       const newPet = await createClientPetCommand({ tenantId: activeTenantId, moduleId: activeModuleId, payload })
       setClients(prev => [newPet, ...prev])
-      publishPetshopClientChange(activeTenantId, { client: newPet })
+      publishPetshopClientChange(scope, { client: newPet })
       return newPet
     }
 
@@ -384,14 +410,14 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
     await syncPetRecord(newPet, activeModuleId)
     setClients(prev => [newPet, ...prev])
     return newPet
-  }, [activeModuleId, activeTenantId, setClients])
+  }, [activeModuleId, activeTenantId, setClients, scope])
 
   const update = useCallback(async (id, payload) => {
     if (!activeTenantId) throw new Error('Selecione uma empresa ativa antes de salvar o cliente.')
     if (activeModuleId === 'petshop') {
       const updatedPet = await updateClientPetCommand({ tenantId: activeTenantId, moduleId: activeModuleId, id, payload })
-      setClients(prev => prev.map(p => p.id === id ? updatedPet : p))
-      publishPetshopClientChange(activeTenantId, { client: updatedPet, tutorUpdated: true })
+      setClients(prev => applyPetshopClientChange(prev, { client: updatedPet, tutorUpdated: true }))
+      publishPetshopClientChange(scope, { client: updatedPet, tutorUpdated: true })
       return updatedPet
     }
 
@@ -417,13 +443,13 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
     await syncPetRecord(updatedPet, activeModuleId)
     setClients(prev => prev.map(p => p.id === id ? updatedPet : p))
     return updatedPet
-  }, [activeModuleId, activeTenantId, setClients])
+  }, [activeModuleId, activeTenantId, setClients, scope])
 
   const remove = useCallback(async (id) => {
     if (activeModuleId === 'petshop') {
       await removeClientPetCommand({ tenantId: activeTenantId, moduleId: activeModuleId, id })
       setClients(prev => prev.filter(p => p.id !== id))
-      publishPetshopClientChange(activeTenantId, { petId: id })
+      publishPetshopClientChange(scope, { petId: id })
       return
     }
 
@@ -435,13 +461,13 @@ export function useClients({ syncPetshopDirectory = false } = {}) {
 
     if (error) throw error
     setClients(prev => prev.filter(p => p.id !== id))
-  }, [activeModuleId, activeTenantId, setClients])
+  }, [activeModuleId, activeTenantId, setClients, scope])
 
   const removeTutor = useCallback(async (id) => {
     const result = await removeTutorCommand({ tenantId: activeTenantId, moduleId: activeModuleId, id })
     setClients(prev => prev.filter(p => p.tutor_group_id !== result.client_id && p.id !== id))
-    if (activeModuleId === 'petshop') publishPetshopClientChange(activeTenantId, { petId: id, tutorId: result.client_id })
-  }, [activeModuleId, activeTenantId, setClients])
+    if (activeModuleId === 'petshop') publishPetshopClientChange(scope, { petId: id, tutorId: result.client_id })
+  }, [activeModuleId, activeTenantId, setClients, scope])
 
   const speciesIcon = (s) => ({
     dog:Dog, cat:Cat, bird:Bird, rabbit:Ghost, fish:Fish, other:PawPrint

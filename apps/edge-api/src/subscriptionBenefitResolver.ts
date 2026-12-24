@@ -4,6 +4,7 @@ type ObjectRow = Record<string, unknown>
 type SubscriptionRow = {
   id: string
   client_id: string
+  pet_id: string | null
   status: string
   plan_name: string
   plan_status: string
@@ -39,6 +40,7 @@ export async function resolveBenefitAllocations(input: {
   tenantId: string
   moduleId: string
   clientId: string
+  petId: string
   serviceItems: ObjectRow[]
   intent: BillingIntent
 }): Promise<{ allocations?: BenefitAllocation[]; code?: string }> {
@@ -62,7 +64,7 @@ export async function resolveBenefitAllocations(input: {
     let subscription = subscriptions.get(requested.subscriptionId)
     if (subscription === undefined) {
       subscription = await db.prepare(`
-        SELECT cs.id,cs.client_id,cs.status,sp.name AS plan_name,sp.status AS plan_status,sp.services_json
+        SELECT cs.id,cs.client_id,cs.pet_id,cs.status,sp.name AS plan_name,sp.status AS plan_status,sp.services_json
         FROM client_subscriptions cs
         JOIN subscription_plans sp
           ON sp.tenant_id=cs.tenant_id AND sp.module_id=cs.module_id AND sp.id=cs.plan_id
@@ -72,6 +74,7 @@ export async function resolveBenefitAllocations(input: {
     }
     if (!subscription || subscription.status !== 'active' || subscription.plan_status !== 'active') return { code: 'PACKAGE_NOT_ACTIVE' }
     if (subscription.client_id !== clientId) return { code: 'PACKAGE_CLIENT_MISMATCH' }
+    if (subscription.pet_id !== null && subscription.pet_id !== input.petId) return { code: 'PACKAGE_PET_MISMATCH' }
     const planService = array(subscription.services_json).find((item) => matchesPlanService(item, requested.serviceCode))
     if (!planService || quantity(planService) <= 0) return { code: 'PACKAGE_SERVICE_NOT_INCLUDED' }
     const snapshot = serviceItems[position]

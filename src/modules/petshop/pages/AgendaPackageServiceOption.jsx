@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { fmtCurrency } from '../../../lib/supabase'
 import { useCatalogPlans } from '../hooks/useCatalogPlans'
-import { usePetshopAdvanced } from '../hooks/usePetshopAdvanced'
+import { usePetshopAdvanced } from '../hooks/usePetshopOperations'
 import { buildCatalogUsageSummary } from '../lib/catalogPlanServices'
 import {
   matchActivePackageSubscription,

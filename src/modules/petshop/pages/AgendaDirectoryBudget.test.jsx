@@ -11,8 +11,8 @@ const m = vi.hoisted(() => ({
 vi.mock('../../../context/AuthContext', () => ({ useAuthCtx: () => ({ activeTenantId: m.tenant, storeSettings: m.settings }) }))
 vi.mock('../../../context/ModuleContext', () => ({ useModuleCtx: () => ({ activeModuleId: 'petshop' }) }))
 vi.mock('../lib/clientCommands', () => ({ listClientPetsCommand: m.list }))
-vi.mock('../hooks/usePetshopAdvanced', () => ({ usePetshopAdvanced: () => ({ loadPetshopServices: m.services }) }))
-vi.mock('../hooks/useCatalogPlans', () => ({ useCatalogPlans: () => ({ loadSubscriptions: m.packages }) }))
+vi.mock('../hooks/usePetshopAdvanced', () => ({ usePetshopServiceReader: () => m.services }))
+vi.mock('../hooks/useSubscriptionReader', () => ({ useSubscriptionReader: () => m.packages }))
 vi.mock('../../../shared/hooks/useAppointments', () => ({ useAppointments: () => ({
   appointments: m.empty, loading: false, load: m.dates, serviceLabel: String, statusBadge: () => ({ label: 'Agendado', cls: '' }),
 }) }))

@@ -330,25 +330,23 @@ const inferOverlapCount = (card) => {
   return 2
 }
 
-const applyCardPresentation = () => {
-  document.querySelectorAll('.yuisync-agenda-card-surface').forEach((card) => {
-    const text = normalizeCardText(card.textContent)
-    card.dataset.yuisyncMotodog = String(/motodog|buscar e trazer|buscar|trazer/.test(text))
-
-    const count = inferOverlapCount(card)
-    card.dataset.yuisyncDensity = count <= 2
-      ? 'comfortable'
-      : count === 3
-        ? 'compact'
-        : count === 4
-          ? 'dense'
-          : 'micro'
-  })
+const CARD = '.yuisync-agenda-card-surface'
+const readCardPresentation = (card) => {
+  const count = inferOverlapCount(card)
+  return {
+    card,
+    motodog: String(/motodog|buscar e trazer|buscar|trazer/.test(normalizeCardText(card.textContent))),
+    density: count <= 2 ? 'comfortable' : count === 3 ? 'compact' : count === 4 ? 'dense' : 'micro',
+  }
 }
 
 export function AgendaFluidRefinement() {
   useEffect(() => {
+    const root = document.querySelector('.yuisync-agenda-page') || document.body
     let frame = 0
+    let refreshAll = true
+    let refreshLunch = true
+    const dirtyCards = new Set()
     let lunchPreference = null
     const managedStyles = new WeakMap()
 
@@ -383,6 +381,15 @@ export function AgendaFluidRefinement() {
       frame = window.requestAnimationFrame(applyAll)
     }
 
+    const scheduleLunch = () => {
+      refreshLunch = true
+      schedule()
+    }
+    const scheduleAll = () => {
+      refreshAll = true
+      scheduleLunch()
+    }
+
     const ensureMarker = (column, kind, top) => {
       const selector = `[data-yuisync-lunch-marker='${kind}']`
       let marker = column.querySelector(selector)
@@ -400,13 +407,13 @@ export function AgendaFluidRefinement() {
       if (kind === 'content') {
         marker.onclick = () => {
           lunchPreference = 'expanded'
-          schedule()
+          scheduleLunch()
         }
       }
     }
 
     const applyLunchGap = () => {
-      const allSlots = [...document.querySelectorAll('.yuisync-agenda-daily-grid button[aria-label^="Agendar as "]')]
+      const allSlots = [...root.querySelectorAll('.yuisync-agenda-daily-grid button[aria-label^="Agendar as "]')]
       const initialStart = allSlots.find((slot) => minutesFromClock(slot.getAttribute('aria-label')) === LUNCH_START_MINUTES)
       const initialEnd = allSlots.find((slot) => minutesFromClock(slot.getAttribute('aria-label')) === LUNCH_END_MINUTES)
       if (!initialStart || !initialEnd || initialStart.parentElement !== initialEnd.parentElement) return
@@ -455,7 +462,7 @@ export function AgendaFluidRefinement() {
         toggle.onclick = () => {
           if (lunchInUse) return
           lunchPreference = collapsed ? 'expanded' : 'collapsed'
-          schedule()
+          scheduleLunch()
         }
       }
 
@@ -491,8 +498,17 @@ export function AgendaFluidRefinement() {
 
     function applyAll() {
       frame = 0
-      applyCardPresentation()
-      applyLunchGap()
+      const cards = refreshAll ? root.querySelectorAll(CARD) : [...dirtyCards].filter(card => root.contains(card))
+      // Read all widths before touching styles on a resize or structural update.
+      const presentations = Array.from(cards, readCardPresentation)
+      for (const { card, motodog, density } of presentations) {
+        if (card.dataset.yuisyncMotodog !== motodog) card.dataset.yuisyncMotodog = motodog
+        if (card.dataset.yuisyncDensity !== density) card.dataset.yuisyncDensity = density
+      }
+      dirtyCards.clear()
+      refreshAll = false
+      if (refreshLunch) applyLunchGap()
+      refreshLunch = false
     }
 
     const onClickCapture = (event) => {
@@ -505,19 +521,42 @@ export function AgendaFluidRefinement() {
     }
 
     const observer = new MutationObserver((records) => {
-      if (records.some(affectsAgendaLayout)) schedule()
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          const card = record.target.querySelector(CARD)
+          if (card) dirtyCards.add(card)
+          scheduleLunch()
+          continue
+        }
+        if (!affectsAgendaLayout(record)) continue
+        const target = record.target.nodeType === 1 ? record.target : record.target.parentElement
+        const card = target?.closest(CARD)
+        if (!card) {
+          // Column, slot, grid or cards added/removed: neighbouring cards can also resize.
+          scheduleAll()
+          continue
+        }
+        dirtyCards.add(card)
+        // A price, name or transport label cannot change the position of the lunch break.
+        const timeChanged = target.closest('.yuisync-card-time') ||
+          [...record.addedNodes, ...record.removedNodes].some(node =>
+            node.matches?.('.yuisync-card-time') || node.querySelector?.('.yuisync-card-time'))
+        if (timeChanged) scheduleLunch()
+        else schedule()
+      }
     })
-    observer.observe(document.querySelector('.yuisync-agenda-page') || document.body, {
+    observer.observe(root, {
       childList: true, characterData: true, subtree: true,
+      attributes: true, attributeFilter: ['data-agenda-placement'],
     })
     document.addEventListener('click', onClickCapture, true)
-    window.addEventListener('resize', schedule)
+    window.addEventListener('resize', scheduleAll)
     schedule()
 
     return () => {
       observer.disconnect()
       document.removeEventListener('click', onClickCapture, true)
-      window.removeEventListener('resize', schedule)
+      window.removeEventListener('resize', scheduleAll)
       if (frame) window.cancelAnimationFrame(frame)
       document.querySelectorAll('.yuisync-agenda-daily-grid').forEach((grid) => {
         ;[...grid.children].forEach(resetLunchColumn)

@@ -1,4 +1,4 @@
-// Repair only this appointment's invalid, still-reserved service allocations.
+// Repair only this appointment's invalid reservations, including transport owned by a different pet.
 // The existing D1 triggers keep capacity and usage projection authoritative.
 type Scope = { tenantId: string; moduleId: string; appointmentId: string }
 
@@ -6,7 +6,7 @@ export function repairPackageReservations(db: D1Database, s: Scope, subscription
   const scoped = [s.tenantId,s.moduleId,s.appointmentId,now] as const
   const repaired = `EXISTS (SELECT 1 FROM subscription_benefit_allocations x
     WHERE x.tenant_id=?1 AND x.module_id=?2 AND x.appointment_id=?3
-      AND x.state='released' AND x.benefit_kind='service' AND x.released_at_ms=?4)
+      AND x.state='released' AND x.released_at_ms=?4)
     AND EXISTS (SELECT 1 FROM appointments a WHERE a.tenant_id=?1 AND a.module_id=?2 AND a.id=?3 AND a.subscription_benefit_status='reserved')`
   const remaining = `FROM subscription_benefit_allocations b
     JOIN client_subscriptions cs ON cs.tenant_id=b.tenant_id AND cs.module_id=b.module_id AND cs.id=b.subscription_id
@@ -17,16 +17,16 @@ export function repairPackageReservations(db: D1Database, s: Scope, subscription
     db.prepare(`UPDATE subscription_benefit_allocations AS b
       SET state='released',released_at_ms=?4,updated_at_ms=?4,version=version+1
       WHERE b.tenant_id=?1 AND b.module_id=?2 AND b.appointment_id=?3 AND b.state='reserved'
-        AND b.benefit_kind='service'
         AND EXISTS (SELECT 1 FROM appointments a WHERE a.tenant_id=?1 AND a.module_id=?2 AND a.id=?3 AND a.subscription_benefit_status='reserved')
-        AND NOT EXISTS (
-          SELECT 1 FROM appointment_services s JOIN appointments a
-            ON a.tenant_id=s.tenant_id AND a.module_id=s.module_id AND a.id=s.appointment_id
-          JOIN client_subscriptions cs ON cs.tenant_id=a.tenant_id AND cs.module_id=a.module_id AND cs.id=b.subscription_id
+        AND (NOT EXISTS (SELECT 1 FROM appointments owner JOIN client_subscriptions pkg
+              ON pkg.tenant_id=owner.tenant_id AND pkg.module_id=owner.module_id AND pkg.id=b.subscription_id
+                AND pkg.client_id=owner.client_id AND (pkg.pet_id IS NULL OR pkg.pet_id=owner.pet_id)
+              WHERE owner.tenant_id=?1 AND owner.module_id=?2 AND owner.id=?3)
+          OR (b.benefit_kind='service' AND NOT EXISTS (
+          SELECT 1 FROM appointment_services s
           WHERE s.tenant_id=b.tenant_id AND s.module_id=b.module_id AND s.appointment_id=b.appointment_id
             AND s.position=b.appointment_service_position AND s.service_code=b.service_code
-            AND cs.client_id=a.client_id AND (cs.pet_id IS NULL OR cs.pet_id=a.pet_id)
-        )`).bind(...scoped),
+        )))`).bind(...scoped),
     db.prepare(`WITH plan_items AS (
       SELECT cs.id AS subscription_id,cs.benefit_ledger_base_used_json AS used,j.value AS item,
         COALESCE(json_extract(j.value,'$.service_type'),json_extract(j.value,'$.service_code'),json_extract(j.value,'$.code')) AS benefit_key,

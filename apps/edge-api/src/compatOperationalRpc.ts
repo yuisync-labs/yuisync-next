@@ -1,3 +1,4 @@
+import { inconsistentAppointmentPackageScope } from './subscriptionPetScope'
 import {
   handleCompatApiRequest as handleBaseCompatApiRequest,
   type CompatRuntimeBindings,
@@ -15,6 +16,7 @@ const MODULE_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/
 type AppointmentRow = {
   id: string
   client_id: string
+  scope_mismatch: number
   status: string
   subtotal_cents: number
   transport_fee_cents: number
@@ -286,7 +288,8 @@ async function checkoutAppointmentRpc(
 
   const appointment = await env.DB.prepare(`
     SELECT id,client_id,status,subtotal_cents,transport_fee_cents,
-           subscription_id,subscription_discount_cents,subscription_benefit_status,subscription_benefits_json
+           subscription_id,subscription_discount_cents,subscription_benefit_status,subscription_benefits_json,
+           ${inconsistentAppointmentPackageScope} AS scope_mismatch
     FROM appointments
     WHERE tenant_id=?1 AND module_id=?2 AND id=?3
     LIMIT 1
@@ -295,6 +298,8 @@ async function checkoutAppointmentRpc(
   if (appointment.status !== 'completed') {
     return json({ code: 'APPOINTMENT_NOT_COMPLETED', status: appointment.status }, 409)
   }
+
+  if (appointment.scope_mismatch) return json({code:'PACKAGE_SCOPE_REVIEW_REQUIRED'},409)
 
   const serviceResult = await env.DB.prepare(`
     SELECT position,service_id,service_code,service_name,unit_price_cents,benefit_used
@@ -308,6 +313,8 @@ async function checkoutAppointmentRpc(
     ? services.reduce((sum, service) => sum + Math.max(0, Number(service.unit_price_cents || 0)), 0)
     : Math.max(0, Number(appointment.subtotal_cents || 0))
   const benefits = parseBenefits(appointment.subscription_benefits_json)
+  if (!appointment.subscription_id && (Number(appointment.subscription_discount_cents) > 0
+    || services.some(item => Number(item.benefit_used) === 1))) return json({code:'PACKAGE_SCOPE_REVIEW_REQUIRED'},409)
   const benefitDiscountCents = services.reduce((sum, service) => (
     sum + (serviceCoveredByBenefit(
       service,

@@ -3,7 +3,7 @@ import { Calendar, ClipboardList, MapPin, MessageSquare, Package, Printer, Refre
 import { useAuthCtx } from '../../../context/AuthContext'
 import { fmtCurrency, todayISO } from '../../../lib/supabase'
 import { openReceiptPreview } from '../../../lib/receiptPrint'
-import { SERVICE_ORDER_FLOW, usePetshopAdvanced } from '../hooks/usePetshopAdvanced'
+import { SERVICE_ORDER_FLOW, usePetshopAdvanced } from '../hooks/usePetshopOperations'
 import BanhoTosaPdvPanel from './BanhoTosaPdvPanel'
 import { APPOINTMENT_CHECKOUT_EVENT, ORDERS_TAB_SESSION_KEY } from './appointmentCheckoutFlow'
 

@@ -14,7 +14,7 @@ import {
 
 import { fmtCurrency } from '../../../lib/supabase'
 import { useCatalogPlans } from '../hooks/useCatalogPlans'
-import { usePetshopAdvanced } from '../hooks/usePetshopAdvanced'
+import { usePetshopAdvanced } from '../hooks/usePetshopOperations'
 import { buildCatalogUsageSummary } from '../lib/catalogPlanServices'
 import {
   isTosaCatalogService,

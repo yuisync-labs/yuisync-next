@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { useAppointments } from './useAppointments'
-import { listAppointmentsCommand, updateAppointmentCommand } from '../../modules/petshop/lib/appointmentCommands'
+import { listAppointmentsCommand, updateAppointmentCommand, getAppointmentCommand } from '../../modules/petshop/lib/appointmentCommands'
 
 vi.mock('../../context/AuthContext', () => ({ useAuthCtx: () => ({ activeTenantId: 'tenant' }) }))
 vi.mock('../../context/ModuleContext', () => ({ useModuleCtx: () => ({ activeModuleId: 'petshop' }) }))
@@ -44,4 +44,48 @@ it('ignora a resposta de uma data anterior quando a data seguinte ja carregou', 
   await act(async () => { second.resolve([row]); await b })
   await act(async () => { first.resolve([{ ...row, id: 'yesterday' }]); await a })
   expect(result.current.appointments.map(a => a.id)).toEqual(['bebe'])
+})
+
+const partial = id => Object.assign(new Error('partial'), { details: {
+  code: 'APPOINTMENT_COMPLETION_PACKAGE_RECONCILIATION_FAILED',
+  appointment_completed: true, retry_safe: true, appointment_id: id,
+} })
+
+it.each(['success','network-error','concurrent-reopen'])('mantém estado confirmado e não repete pagamento, leitura %s', async mode => {
+  vi.mocked(listAppointmentsCommand).mockResolvedValue([row])
+  vi.mocked(updateAppointmentCommand).mockRejectedValueOnce(partial(row.id))
+  const canonical = { ...row, status: mode === 'concurrent-reopen' ? 'confirmado' : 'concluido', notes: 'Persistido' }
+  if (mode === 'network-error') vi.mocked(getAppointmentCommand).mockRejectedValueOnce(new Error('offline'))
+  else vi.mocked(getAppointmentCommand).mockResolvedValueOnce(canonical)
+  const { result } = renderHook(() => ({ one: useAppointments(), two: useAppointments() }))
+  await act(async () => { await result.current.one.load({date:'2026-10-15'}); await result.current.two.load({date:'2026-10-15'}) })
+  await act(async () => { await expect(result.current.one.update(row.id, {status:'concluido'})).rejects.toMatchObject({completionCommitted:true}) })
+  for (const state of [result.current.one, result.current.two]) {
+    expect(state.appointments[0].status).toBe(canonical.status)
+    if (mode !== 'network-error') expect(state.appointments[0].notes).toBe('Persistido')
+  }
+  expect(getAppointmentCommand).toHaveBeenCalledExactlyOnceWith({tenantId:'tenant',moduleId:'petshop',appointmentId:row.id})
+  expect(updateAppointmentCommand).toHaveBeenCalledTimes(1)
+})
+
+it('não presume conclusão com erro de outro atendimento ou erro de rede', async () => {
+  vi.mocked(listAppointmentsCommand).mockResolvedValue([row])
+  const { result } = renderHook(useAppointments)
+  await act(async () => { await result.current.load({date:'2026-10-15'}) })
+  for (const err of [partial('other'), new Error('timeout')]) {
+    vi.mocked(updateAppointmentCommand).mockRejectedValueOnce(err)
+    await act(async () => { await expect(result.current.update(row.id,{status:'concluido'})).rejects.toBe(err) })
+    expect(result.current.appointments[0].status).toBe(row.status)
+  }
+  expect(getAppointmentCommand).not.toHaveBeenCalled()
+})
+
+it('não restaura dados antigos se o acesso for revogado na releitura', async () => {
+  vi.mocked(listAppointmentsCommand).mockResolvedValueOnce([row])
+  vi.mocked(updateAppointmentCommand).mockRejectedValueOnce(partial(row.id))
+  vi.mocked(getAppointmentCommand).mockRejectedValueOnce(Object.assign(new Error('forbidden'),{status:403}))
+  const {result} = renderHook(useAppointments)
+  await act(async()=>{await result.current.load({date:'2026-10-15'})})
+  await act(async()=>{await expect(result.current.update(row.id,{status:'concluido'})).rejects.toMatchObject({completionCommitted:true})})
+  expect(result.current.appointments).toEqual([])
 })

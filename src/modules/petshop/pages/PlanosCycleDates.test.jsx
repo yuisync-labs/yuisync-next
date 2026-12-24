@@ -5,7 +5,7 @@ import Planos from './PlanosResponsivePage'
 vi.mock('../../../context/AuthContext', () => ({ useAuthCtx: () => ({ activeTenantId: 'loja' }) }))
 vi.mock('../../../context/ModuleContext', () => ({ useModuleCtx: () => ({ activeModuleId: 'petshop' }) }))
 vi.mock('../../../shared/hooks/useClients', () => ({ useClients: () => ({ clients: [], load: vi.fn() }) }))
-vi.mock('../hooks/usePetshopAdvanced', () => ({ BILLING_CYCLES: {}, usePetshopAdvanced: () => ({ loadPetshopServices: async () => [] }) }))
+vi.mock('../hooks/usePetshopOperations', () => ({ BILLING_CYCLES: {}, usePetshopAdvanced: () => ({ loadPetshopServices: async () => [] }) }))
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
