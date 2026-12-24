@@ -1,5 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import AgendaPage from './AgendaPage'
+import { createPortal, flushSync } from 'react-dom'
+import { useModalDialog } from '../../../components/ui/useModalDialog'
+import { AgendaBillingLabel } from '../components/AgendaBillingLabel'
+import { appointmentTransportLabel } from '../lib/appointmentOperational'
 import { useAppointments } from '../../../shared/hooks/useAppointments'
 import { useAuthCtx } from '../../../context/AuthContext'
 import { fmtCurrency } from '../../../lib/supabase'
@@ -55,6 +59,56 @@ function findScrollableAncestor(element) {
   return document.scrollingElement || document.documentElement
 }
 
+// One detail sheet for the selected card, never a portal or listener per appointment.
+function CompactCardOptions({ appointment, interval, service, status, transportOptions, busy, onClose, onAction }) {
+  const dialog = useModalDialog(onClose)
+  const pet = appointment.pets || {}
+  return createPortal(
+    <div className="modal-overlay" onClick={event => { if (event.target === event.currentTarget) onClose() }}>
+      <section ref={dialog} role="dialog" aria-modal="true" aria-label="Detalhes do agendamento"
+        className="modal-box w-full max-w-sm space-y-3 [overflow-wrap:anywhere]" tabIndex={-1}>
+        <header className="flex items-start justify-between gap-3">
+          <div><p className="text-xs text-muted">{interval} · {status}</p>
+            <h2 className="text-lg font-bold text-text">{pet.pet_name || 'Pet'}</h2>
+            <p className="text-sm text-text">Tutor: {pet.owner_name || 'Cliente'}</p></div>
+          <button type="button" className="btn btn-secondary shrink-0" onClick={onClose}>Fechar</button>
+        </header>
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
+          <dt>Serviço</dt><dd>{service}</dd>
+          <dt>Responsável</dt><dd>{appointment.responsible_staff_name || 'Não informado'}</dd>
+          <dt>Transporte</dt><dd>{appointmentTransportLabel(appointment.transport_mode || appointment.motodog?.mode || 'cliente_leva')}</dd>
+          <dt>Valor</dt><dd><AgendaBillingLabel appointment={appointment} transportOptions={transportOptions}/></dd>
+        </dl>
+        <div className="flex flex-wrap gap-2">
+          {appointment.status !== 'concluido' && <button type="button" className="btn btn-primary" disabled={busy} onClick={() => onAction('complete')}>Concluir agendamento</button>}
+          <button type="button" className="btn btn-secondary" onClick={() => onAction('print')}>Imprimir agendamento</button>
+          {appointment.status !== 'concluido' && <button type="button" className="btn btn-danger" onClick={() => onAction('cancel')}>Cancelar agendamento</button>}
+        </div>
+      </section>
+    </div>, document.body)
+}
+
+// Keep open/close local: opening a sheet must not remount the operational toolbar on every card.
+const CompactOptionsHost = forwardRef(function CompactOptionsHost({ appointments, scope, serviceLabel, statusBadge,
+  transportOptions, busy }, ref) {
+  const [options, setOptions] = useState(null)
+  useImperativeHandle(ref, () => (id, card) => setOptions({ id, card, scope }), [scope])
+  const selected = options?.scope === scope && appointments.find(item => String(item.id) === options.id)
+  if (!selected) return null
+  return <CompactCardOptions appointment={selected} interval={appointmentInterval(selected)}
+    service={appointmentServiceText(selected, serviceLabel)} status={statusBadge(selected.status).label}
+    transportOptions={transportOptions} busy={busy} onClose={() => setOptions(null)}
+    onAction={action => {
+      // Dispatch the same toolbar click: grooming machine prompt, confirmation,
+      // reconciliation/payment, printing and their guards all stay on the native path.
+      const card = options.card
+      flushSync(() => setOptions(null))
+      if (card?.isConnected && card.dataset.yuisyncAppointmentId === String(selected.id)) {
+        card.querySelector(`[data-yuisync-resolved-actions] [data-yuisync-action="${action}"]`)?.click()
+      }
+    }}/>
+})
+
 function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, refreshVersion }) {
   const { storeSettings, activeTenantId } = useAuthCtx()
   const {
@@ -71,6 +125,7 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
   // outside that effect, private to this shop/date, until an explicit refresh.
   const reloadBudget = useMemo(() => ({ attempts: 0, pending: false }), [activeTenantId, selectedDate, agendaPeriod, refreshVersion])
   const [notice, setNotice] = useState('')
+  const openOptions = useRef(null)
   const completingRef = useRef(false)
   const [completingId, setCompletingId] = useState('')
   const dragRef = useRef(null)
@@ -499,7 +554,9 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
       const card = event.target.closest?.('[data-yuisync-appointment-id]')
       if (!card || card.dataset.yuisyncMovable !== 'true' || pendingMoves.has(card.dataset.yuisyncAppointmentId)) return
       const action = event.target.closest?.('[data-yuisync-action]')
-      if (action) return
+      // On compact touch cards the options button doubles as the dedicated grip.
+      // A tap opens options; a completed drag is already suppressed by click capture.
+      if (action && !(event.pointerType === 'touch' && action.dataset.yuisyncAction === 'options')) return
 
       dragRef.current = {
         id: card.dataset.yuisyncAppointmentId,
@@ -533,7 +590,7 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
         state.ghostOffsetX = Math.min(Math.max(event.clientX - rect.left, 28), Math.max(28, Math.min(rect.width - 28, 64)))
         state.ghostOffsetY = Math.min(Math.max(event.clientY - rect.top, 18), Math.max(18, Math.min(rect.height - 18, 48)))
         const ghost = state.card.cloneNode(true)
-        ghost.querySelectorAll('[data-yuisync-resolved-actions]').forEach((node) => node.remove())
+        ghost.querySelectorAll('[data-yuisync-resolved-actions], .yuisync-compact-options').forEach((node) => node.remove())
         ghost.classList.remove('is-yuisync-pointer-dragging')
         ghost.classList.add('yuisync-resolved-drag-ghost')
         ghost.setAttribute('aria-hidden','true')
@@ -610,6 +667,10 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
         const card = action.closest('[data-yuisync-appointment-id]')
         const appointment = operationalAppointments.find((item) => String(item.id) === String(card?.dataset?.yuisyncAppointmentId))
         if (!appointment) return
+        if (action.dataset.yuisyncAction === 'options') {
+          action.focus({ preventScroll: true })
+          openOptions.current?.(String(appointment.id), card)
+        }
         if (action.dataset.yuisyncAction === 'cancel') void cancelAppointment(appointment.id)
         if (action.dataset.yuisyncAction === 'print') printAppointment(appointment)
         if (action.dataset.yuisyncAction === 'complete') void completeAppointment(appointment.id)
@@ -702,7 +763,11 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
     }
   }, [completingId])
 
-  return notice ? (
+  return <>
+    <CompactOptionsHost ref={openOptions} appointments={operationalAppointments} scope={pendingMoves}
+      serviceLabel={serviceLabel} statusBadge={statusBadge} transportOptions={transportOptions}
+      busy={Boolean(completingId)}/>
+    {notice && (
     <button
       type="button"
       onClick={() => setNotice('')}
@@ -711,7 +776,7 @@ function ResolvedAgendaOperations({ onOpenPayment, selectedDate, agendaPeriod, r
     >
       {notice}
     </button>
-  ) : null
+  )}</>
 }
 
 export default function AgendaResolvedPage({ setPage }) {
