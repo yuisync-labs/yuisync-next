@@ -10,6 +10,7 @@ test('arrasta um agendamento no modo diario sem depender da cor do tema', async 
   await page.getByRole('button', { name: /^Agendar as 08:00/ }).first().click()
   await expect(page.getByRole('heading', { name: 'Novo Agendamento' })).toBeVisible()
 
+  await page.getByLabel('Buscar cliente ou pet').fill('Martins')
   await page.getByRole('option', { name: /L.via Martins/i }).click()
 
   const serviceSearch = page.getByLabel('Buscar servico para adicionar')

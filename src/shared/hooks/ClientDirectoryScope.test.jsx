@@ -41,3 +41,18 @@ it.each(['session','permission','tenant','logout'])('limpa dados e não reaprove
   if(mode==='logout'){expect(h.result.current.clients).toEqual([]);expect(fetcher).toHaveBeenCalledTimes(3)}
   else{expect(h.result.current.clients.map(x=>x.id)).toEqual(['new']);expect(fetcher).toHaveBeenCalledTimes(4)}
 })
+
+it('uma primeira página ou resposta final anterior nunca reaparece na outra loja',async()=>{
+  const first=hold(), last=hold()
+  fetcher.mockImplementationOnce(()=>first.promise).mockImplementationOnce(()=>Promise.resolve(ok('shop-b'))).mockImplementationOnce(()=>last.promise)
+  const h=renderHook(()=>useClients({syncPetshopDirectory:true}))
+  let oldRead
+  act(()=>{oldRead=h.result.current.ensureDirectory()})
+  m.tenant='b';h.rerender()
+  await act(async()=>{await h.result.current.ensureDirectory()})
+  await act(async()=>{first.resolve(Response.json({clients:[{id:'sensitive-old'}],next_cursor:'first-page'}));await new Promise(r=>setTimeout(r,5))})
+  expect(h.result.current.clients.map(r=>r.id)).toEqual(['shop-b'])
+  await act(async()=>{last.resolve(ok('old-last'));await oldRead})
+  expect(h.result.current.clients.map(r=>r.id)).toEqual(['shop-b'])
+  expect(h.result.current.directoryReady).toBe(true)
+})

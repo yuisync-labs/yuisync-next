@@ -72,6 +72,14 @@ describe('native petshop clients API', () => {
       expect(clientId).toBeTruthy()
       expect(petId).not.toBe(clientId)
 
+      const pointRead = (id: string, query = '', requestHeaders: HeadersInit = headers) => handlePetshopClientsApiRequest(new Request('https://edge.test/api/petshop/clients/' + id + query, { headers: requestHeaders }), bindings())
+      expect((await pointRead(petId, '?search=marina'))?.status).toBe(200)
+      await expect((await pointRead(petId))?.json()).resolves.toMatchObject({ client: { id: petId, tutor_group_id: clientId, pet_name: 'Lua QA' } })
+      expect((await pointRead(petId, '?search=doesnotexist'))?.status).toBe(404)
+      expect((await pointRead('unknown-pet'))?.status).toBe(404)
+      expect((await pointRead(petId, '', { ...headers, 'x-tenant-id': 'unrelated-store' }))?.status).toBe(403)
+      expect((await pointRead(petId, '', { 'x-tenant-id': tenantId, 'x-module-id': 'petshop' }))?.status).toBe(401)
+
       const searched = await handlePetshopClientsApiRequest(new Request('https://edge.test/api/petshop/clients?search=lua', { headers }), bindings())
       await expect(searched?.json()).resolves.toEqual({ clients: [expect.objectContaining({ id: petId, tutor_group_id: clientId })] })
 
@@ -139,6 +147,7 @@ describe('native petshop clients API', () => {
       expect(removed?.status).toBe(200)
       const pet = await db.prepare('SELECT status FROM pets WHERE tenant_id=?1 AND module_id=?2 AND id=?3').bind(tenantId, 'petshop', petId).first<{ status: string }>()
       const client = await db.prepare('SELECT status FROM clients WHERE tenant_id=?1 AND module_id=?2 AND id=?3').bind(tenantId, 'petshop', clientId).first<{ status: string }>()
+      expect((await pointRead(petId))?.status).toBe(404)
       expect(pet?.status).toBe('inactive')
       expect(client?.status).toBe('inactive')
     } finally {

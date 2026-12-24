@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useMemo, useRef, useState, useEffect } from 'react'
+import { memo, useId, useCallback, useDeferredValue, useMemo, useRef, useState, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Calendar, CalendarPlus, Plus, Search,
@@ -72,6 +72,10 @@ const asAgendaServices = (services = []) =>
   }))
 
 const SERVICES = []
+const EMPTY_SUBSCRIPTIONS = []
+// Two to three screens of options at the picker's 13rem viewport; render a fixed
+// window even when a large catalog is browsed without a search term.
+const SERVICE_PAGE_SIZE = 12
 
 const AGENDA_TABS = [
   { id: 'banho_tosa', label: 'Banho/Tosa', icon: Scissors },
@@ -382,7 +386,7 @@ function ReceiptModal({ appt, onClose, serviceLabel, staffById = new Map() }) {
 }
 
 // ── Modal de Agendamento ──────────────────────────────────────────────────────
-export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRepeat, repeatNotice, onReceipt, loadPetPackages, onManagePets, pets, services = SERVICES, subscriptions = [], staff = [], deliveryStaff = [], transportOptions = [], onSearchClients, onOpenDirectory, onRefreshDirectory, directoryLoading = false, directoryError, appointments = [], slotCapacity = MANUAL_SLOT_CAPACITY }) {
+export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRepeat, repeatNotice, onReceipt, loadPetPackages, onManagePets, pets, services = SERVICES, subscriptions = EMPTY_SUBSCRIPTIONS, staff = [], deliveryStaff = [], transportOptions = [], onSearchClients, onOpenDirectory, onRefreshDirectory, directoryLoading = false, directoryReady, directoryError, appointments = [], slotCapacity = MANUAL_SLOT_CAPACITY }) {
   const isEdit = !!appt?.id
   const repeating = Boolean(appt?.repeatFrom)
   const now = new Date()
@@ -390,25 +394,29 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
   const defaultTime = appt?.time || `${String(now.getHours() + 1).padStart(2, '0')}:00`
   const scheduledDate = isEdit && appt?.scheduled_at ? new Date(appt.scheduled_at) : null
   const hasValidScheduledDate = scheduledDate && !Number.isNaN(scheduledDate.getTime())
-  const serviceGroup = isEdit ? getAppointmentServiceGroup(appt, services) : (appt?.serviceGroup || 'banho_tosa')
-  const groupOptions = serviceOptionsForGroup(serviceGroup, services)
-  const existingCodes = isEdit ? appointmentServiceCodes(appt) : []
-  const existingSnapshots = Array.isArray(appt?.service_items) ? appt.service_items : []
-  const legacyOptions = existingCodes.map((code) => {
-    const catalogService = (services || SERVICES).find((service) => service.value === code)
-    if (catalogService) return catalogService
-    const snapshot = existingSnapshots.find((item) => item?.code === code) || {}
-    return {
-      value: code,
-      label: snapshot.name || serviceLabelFallback(code, services),
-      price: Number(snapshot.unit_price ?? snapshot.price ?? 0),
-      duration: Number(snapshot.duration_min || 60),
-      group_type: snapshot.group_type || serviceGroup,
-      active: true,
-      icon: PawPrint,
-    }
-  })
-  const serviceOptions = [...new Map([...groupOptions, ...legacyOptions].map((service) => [service.value, service])).values()]
+  const serviceGroup = useMemo(() => isEdit
+    ? getAppointmentServiceGroup(appt, services)
+    : (appt?.serviceGroup || 'banho_tosa'), [isEdit, appt, services])
+  const groupOptions = useMemo(() => serviceOptionsForGroup(serviceGroup, services), [serviceGroup, services])
+  const existingCodes = useMemo(() => isEdit ? appointmentServiceCodes(appt) : [], [isEdit, appt])
+  const serviceOptions = useMemo(() => {
+    const existingSnapshots = Array.isArray(appt?.service_items) ? appt.service_items : []
+    const legacyOptions = existingCodes.map((code) => {
+      const catalogService = (services || SERVICES).find((service) => service.value === code)
+      if (catalogService) return catalogService
+      const snapshot = existingSnapshots.find((item) => item?.code === code) || {}
+      return {
+        value: code,
+        label: snapshot.name || serviceLabelFallback(code, services),
+        price: Number(snapshot.unit_price ?? snapshot.price ?? 0),
+        duration: Number(snapshot.duration_min || 60),
+        group_type: snapshot.group_type || serviceGroup,
+        active: true,
+        icon: PawPrint,
+      }
+    })
+    return [...new Map([...groupOptions, ...legacyOptions].map((service) => [service.value, service])).values()]
+  }, [services, existingCodes, appt?.service_items, groupOptions, serviceGroup])
   const initialServiceCodes = repeating
     ? appt.repeatCodes.filter((code) => groupOptions.some((service) => service.value === code && !isLegacyGenericBathSeed(service)))
     : existingCodes
@@ -445,16 +453,15 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
   const savingRef = useRef(false)
   const [err, setErr] = useState('')
   const [clientPickerOpen, setClientPickerOpen] = useState(() => !form.pet_id)
-  useEffect(() => {
-    // Existing appointments already carry their pet. A notes edit must not
-    // paginate every customer; only the actual chooser needs that directory.
-    if (clientPickerOpen) void onOpenDirectory?.()
-  }, [clientPickerOpen, onOpenDirectory])
   const [selectedClient, setSelectedClient] = useState(() => appt?.pets || null)
   const [remoteSearch, setRemoteSearch] = useState(null)
   const [pendingTutorPets, setPendingTutorPets] = useState([])
   const [serviceSearch, setServiceSearch] = useState('')
   const [servicePickerOpen, setServicePickerOpen] = useState(false)
+  const [servicePage, setServicePage] = useState(0)
+  const serviceListId = useId()
+  const serviceListRef = useRef(null)
+  const serviceToggleRef = useRef(null)
   const [durationOverride, setDurationOverride] = useState('')
   const clientPickerRef = useRef(null)
   const clientSearchRef = useRef(null)
@@ -464,6 +471,12 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
   const set = (key, value) => setForm((current) => ({ ...current, [key]: value }))
   const petSearch = (form.pet_search || '').trim()
   const deferredPetSearch = useDeferredValue(petSearch)
+  const searchIsActive = petSearch.length > 0
+  useEffect(() => {
+    // A blank New form paints without downloading the tenant directory.
+    // Typing is sufficient: no "show all" precondition to find any pet.
+    if (clientPickerOpen && (searchIsActive || form.pet_id)) void onOpenDirectory?.()
+  }, [clientPickerOpen, searchIsActive, form.pet_id, onOpenDirectory])
   const currentRemoteSearch = remoteSearch?.query === petSearch && remoteSearch.source === onSearchClients
     ? remoteSearch
     : null
@@ -537,6 +550,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
   const displayedTotal = durationOverride || (sameBookedServices && appt.duration_min) || serviceTotals.duration || ''
   const effectiveDuration = Math.max(10, Number(displayedTotal))
   const availableServiceOptions = useMemo(() => {
+    if (!servicePickerOpen) return []
     const query = safeLower(serviceSearch)
     const selectedCodes = new Set(form.service_codes.map(String))
     return serviceOptions
@@ -547,8 +561,47 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
         if (packagePriority !== 0) return packagePriority
         return String(left.label || '').localeCompare(String(right.label || ''), 'pt-BR')
       })
-  }, [serviceOptions, form.service_codes, serviceSearch, packageServiceCodes])
+  }, [servicePickerOpen, serviceOptions, form.service_codes, serviceSearch, packageServiceCodes])
+  const lastServicePage = Math.max(0, Math.ceil(availableServiceOptions.length / SERVICE_PAGE_SIZE) - 1)
+  const shownServicePage = Math.min(servicePage, lastServicePage)
+  const serviceOffset = shownServicePage * SERVICE_PAGE_SIZE
+  const visibleServiceOptions = availableServiceOptions.slice(serviceOffset, serviceOffset + SERVICE_PAGE_SIZE)
+  const changeServicePage = (page) => {
+    setServicePage(page)
+    requestAnimationFrame(() => {
+      const list = serviceListRef.current
+      if (!list) return
+      list.scrollTop = 0
+      ;(list.querySelector('button:not(:disabled)') || list).focus({ preventScroll: true })
+    })
+  }
+  const servicePickerKeys = (event) => {
+    if (event.key === 'Escape' && servicePickerOpen) {
+      event.preventDefault()
+      event.stopPropagation()
+      setServicePickerOpen(false)
+      serviceToggleRef.current?.focus()
+      return
+    }
+    if (!servicePickerOpen || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    const list = serviceListRef.current
+    if (!list) return
+    const atInput = event.target === serviceSearchRef.current
+    if (!list.contains(event.target) && !atInput) return
+    if (atInput && ['Home', 'End'].includes(event.key)) return
+    const options = Array.from(list.querySelectorAll('button:not(:disabled)'))
+    if (!options.length) return
+    const i = options.indexOf(event.target)
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+      : event.key === 'ArrowDown' ? Math.min(i + 1, options.length - 1) : (i < 0 ? options.length - 1 : Math.max(i - 1, 0))
+    event.preventDefault()
+    options[next].focus()
+  }
   const localTutorGroups = useMemo(() => groupPetsByTutor(pets), [pets])
+  const [pendingGroupKey, setPendingGroupKey] = useState(null)
+  const displayingPartialGroup = pendingTutorPets.length > 0 && Boolean(pendingGroupKey)
+  const listedGroup = displayingPartialGroup ? localTutorGroups.find(g => g.key === pendingGroupKey) : null
+  const visibleTutorPets = listedGroup?.pets || (displayingPartialGroup ? [] : pendingTutorPets)
   const query = safeLower(deferredPetSearch)
   const localMatches = useMemo(() => filterTutorGroups(localTutorGroups, query), [localTutorGroups, query])
   const filteredTutorGroups = useMemo(() => {
@@ -578,7 +631,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
   }, [pets, remotePets, selectedClient, form.pet_id])
 
   useEffect(() => {
-    if (!clientPickerOpen || directoryLoading || !onSearchClients || petSearch.length < 2 || deferredPetSearch !== petSearch || localMatches.length) {
+    if (!clientPickerOpen || directoryLoading || directoryReady === true || !onSearchClients || petSearch.length < 2 || deferredPetSearch !== petSearch || localMatches.length) {
       setRemoteSearch(null)
       return
     }
@@ -601,7 +654,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
       active = false
       clearTimeout(timer)
     }
-  }, [clientPickerOpen, directoryLoading, deferredPetSearch, localMatches.length, onSearchClients, petSearch])
+  }, [clientPickerOpen, directoryLoading, directoryReady, deferredPetSearch, localMatches.length, onSearchClients, petSearch])
 
   useEffect(() => {
     if (!clientPickerOpen && !servicePickerOpen) return undefined
@@ -652,15 +705,17 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
 
   const selectTutor = (group) => {
     const tutorPets = Array.isArray(group?.pets) ? group.pets : []
-    if (tutorPets.length === 1) {
+    if (tutorPets.length === 1 && !directoryLoading && !directoryError) {
       selectClient(tutorPets[0])
       return
     }
+    setPendingGroupKey(localTutorGroups.some(g => g.key === group.key) ? group.key : null)
     setPendingTutorPets(tutorPets)
     set('pet_search', '')
   }
 
   const openServicePicker = () => {
+    setServicePage(0)
     setServicePickerOpen(true)
     requestAnimationFrame(() => serviceSearchRef.current?.focus())
   }
@@ -836,16 +891,16 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
                     />
                   </div>
                   <div role="listbox" aria-label="Resultados de clientes" className="max-h-64 rounded-xl border border-[var(--border2)] bg-surface/60 overflow-y-auto">
-                    {pendingTutorPets.length > 1 ? (
+                    {pendingTutorPets.length > 0 ? (
                       <div className="p-3 space-y-2">
                         <div className="flex items-center justify-between gap-3">
                           <div>
                             <p className="text-xs font-bold text-text">Escolha o pet para este agendamento</p>
-                            <p className="text-[11px] text-muted">{pendingTutorPets[0]?.owner_name || 'Cliente'} possui {pendingTutorPets.length} pets ativos.</p>
+                            <p className="text-[11px] text-muted">{directoryLoading ? 'Procurando os outros pets deste tutor…' : visibleTutorPets.length ? (visibleTutorPets[0]?.owner_name || 'Cliente') + ' · ' + visibleTutorPets.length + ' pet(s) nesta lista' : 'Nenhum pet disponível neste cadastro.'}</p>
                           </div>
                           <button type="button" onClick={() => setPendingTutorPets([])} className="btn btn-ghost btn-sm">Voltar</button>
                         </div>
-                        {pendingTutorPets.map((pet) => (
+                        {visibleTutorPets.map((pet) => (
                           <button
                             type="button"
                             key={pet.id}
@@ -887,14 +942,14 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
                             </button>
                           )
                         })}
-                        {filteredTutorGroups.length === 0 && !directoryLoading && !directoryError && !searchingClients && (
-                          <p className="px-3 py-3 text-xs text-muted">Nenhum cliente encontrado com essa busca.</p>
+                        {(directoryReady || (onSearchClients && !onOpenDirectory && query)) && filteredTutorGroups.length === 0 && !directoryLoading && !directoryError && !searchingClients && (
+                          <p className="px-3 py-3 text-xs text-muted">Nenhum cliente encontrado nesta lista. Para verificar cadastros de outro computador, atualize a lista.</p>
                         )}
                       </>
                     )}
                   </div>
                   <p className="text-[11px] text-muted">
-                    {directoryLoading ? 'Carregando cadastro de clientes...' : searchingClients
+                    {directoryLoading ? 'Buscando em todos os cadastros. Os primeiros resultados já podem ser usados.' : searchingClients
                       ? 'Buscando mais clientes...'
                       : deferredPetSearch
                         ? 'Mostrando ate 8 resultados.'
@@ -904,7 +959,7 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
               )}
             </div>
 
-            <div ref={servicePickerRef}>
+            <div ref={servicePickerRef} onKeyDown={servicePickerKeys}>
               <label className="inp-label">{serviceGroupLabel}</label>
               {serviceGroup === 'banho_tosa' && availablePackageUsage.length > 0 && (
                 <section data-yuisync-native-package-panel className="mb-3 rounded-2xl border border-emerald-400/35 bg-emerald-500/10 p-4">
@@ -974,6 +1029,9 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
                     <div className="flex overflow-hidden rounded-xl border border-[var(--border2)] bg-white/5 focus-within:border-amber-400/45 focus-within:ring-2 focus-within:ring-amber-400/10">
                       <button
                         type="button"
+                        ref={serviceToggleRef}
+                        aria-expanded={servicePickerOpen}
+                        aria-controls={servicePickerOpen ? serviceListId : undefined}
                         aria-label="Adicionar outro servico"
                         title="Adicionar servico"
                         onClick={openServicePicker}
@@ -989,8 +1047,9 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
                           className="h-11 w-full bg-transparent pl-9 pr-3 text-sm text-text outline-none placeholder:text-muted"
                           placeholder="Buscar e adicionar servico..."
                           value={serviceSearch}
-                          onFocus={() => setServicePickerOpen(true)}
+                          onFocus={() => { if (!servicePickerOpen) setServicePage(0); setServicePickerOpen(true) }}
                           onChange={(event) => {
+                            setServicePage(0)
                             setServiceSearch(event.target.value)
                             setServicePickerOpen(true)
                           }}
@@ -1000,37 +1059,52 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
                     </div>
 
                     {servicePickerOpen && (
-                      <div role="listbox" aria-label="Servicos encontrados" className="absolute z-30 mt-2 max-h-64 w-full overflow-y-auto rounded-xl border border-[var(--border2)] bg-surface shadow-2xl">
-                        {availableServiceOptions.map((service) => {
-                          const Icon = service.icon || PawPrint
-                          const coveredByPackage = packageServiceCodes.has(String(service.value))
-                          const eligibility = appointmentServiceEligibility(service, selectedPet)
-                          return (
-                            <button
-                              key={service.value}
-                              type="button"
-                              role="option"
-                              aria-selected="false"
-                              disabled={!eligibility.eligible}
-                              onClick={() => addService(service.value)}
-                              className={`flex w-full items-center gap-3 border-b border-[var(--border2)] px-3 py-2.5 text-left transition-colors last:border-b-0 disabled:cursor-not-allowed disabled:opacity-60 ${coveredByPackage ? 'bg-emerald-500/10 hover:bg-emerald-500/15' : 'hover:bg-white/7'}`}
-                            >
-                              <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-400"><Icon size={14}/></span>
-                              <span className="min-w-0 flex-1">
-                                <span className="block truncate text-sm font-bold text-text">{service.label}</span>
-                                <span className={`block text-xs ${coveredByPackage ? 'font-semibold text-emerald-300' : 'text-muted'}`}>{coveredByPackage ? 'Pacote · R$ 0,00' : fmtCurrency(service.price)} · {catalogAppointmentDuration(service)} min</span>
-                                {!eligibility.eligible && <span className="block text-xs text-amber-400">{eligibility.reason}</span>}
-                              </span>
-                              {coveredByPackage ? <span className="badge badge-green">Pacote</span> : <Plus size={15} className="flex-shrink-0 text-amber-400"/>}
-                            </button>
-                          )
-                        })}
-                        {availableServiceOptions.length === 0 && (
-                          <p className="px-3 py-3 text-xs text-muted">
-                            {form.service_codes.length === serviceOptions.length
-                              ? 'Todos os servicos desta area ja foram adicionados.'
-                              : 'Nenhum servico encontrado nesta busca.'}
-                          </p>
+                      <div className="absolute z-30 mt-2 w-full overflow-hidden rounded-xl border border-[var(--border2)] bg-surface shadow-2xl">
+                        <div ref={serviceListRef} id={serviceListId} role="listbox" tabIndex={-1} aria-label="Servicos encontrados" className="max-h-52 overflow-y-auto">
+                          {visibleServiceOptions.map((service) => {
+                            const Icon = service.icon || PawPrint
+                            const coveredByPackage = packageServiceCodes.has(String(service.value))
+                            const eligibility = appointmentServiceEligibility(service, selectedPet)
+                            return (
+                              <button
+                                key={service.value}
+                                type="button"
+                                role="option"
+                                aria-selected="false"
+                                disabled={!eligibility.eligible}
+                                onClick={() => addService(service.value)}
+                                className={`flex w-full items-center gap-3 border-b border-[var(--border2)] px-3 py-2.5 text-left transition-colors last:border-b-0 disabled:cursor-not-allowed disabled:opacity-60 ${coveredByPackage ? 'bg-emerald-500/10 hover:bg-emerald-500/15' : 'hover:bg-white/7'}`}
+                              >
+                                <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-400"><Icon size={14}/></span>
+                                <span className="min-w-0 flex-1">
+                                  <span className="block truncate text-sm font-bold text-text">{service.label}</span>
+                                  <span className={`block text-xs ${coveredByPackage ? 'font-semibold text-emerald-300' : 'text-muted'}`}>{coveredByPackage ? 'Pacote · R$ 0,00' : fmtCurrency(service.price)} · {catalogAppointmentDuration(service)} min</span>
+                                  {!eligibility.eligible && <span className="block text-xs text-amber-400">{eligibility.reason}</span>}
+                                </span>
+                                {coveredByPackage ? <span className="badge badge-green">Pacote</span> : <Plus size={15} className="flex-shrink-0 text-amber-400"/>}
+                              </button>
+                            )
+                          })}
+                          {availableServiceOptions.length === 0 && (
+                            <p className="px-3 py-3 text-xs text-muted">
+                              {form.service_codes.length === serviceOptions.length
+                                ? 'Todos os servicos desta area ja foram adicionados.'
+                                : 'Nenhum servico encontrado nesta busca.'}
+                            </p>
+                          )}
+                        </div>
+                        {lastServicePage > 0 && (
+                          <div className="flex flex-wrap items-center justify-between gap-x-2 border-t border-[var(--border2)] px-2 text-xs">
+                            <button type="button" aria-label="Serviços anteriores" disabled={shownServicePage === 0}
+                              className="min-h-11 px-2 font-semibold text-amber-300 disabled:opacity-40"
+                              onClick={() => changeServicePage(shownServicePage - 1)}>Anterior</button>
+                            <span aria-live="polite" aria-atomic="true" className="text-muted">
+                              {serviceOffset + 1}–{serviceOffset + visibleServiceOptions.length} de {availableServiceOptions.length}
+                            </span>
+                            <button type="button" aria-label="Mostrar mais serviços" disabled={shownServicePage === lastServicePage}
+                              className="min-h-11 px-2 font-semibold text-amber-300 disabled:opacity-40"
+                              onClick={() => changeServicePage(shownServicePage + 1)}>Mostrar mais</button>
+                          </div>
                         )}
                       </div>
                     )}
@@ -1695,7 +1769,7 @@ export const AgendaTimelineView = memo(function AgendaTimelineView({
 export default function AgendaPage({ setPage, onOpenPayment, selectedDate: controlledDate, onSelectDate, agendaPeriod: controlledAgendaPeriod, onAgendaPeriodChange, onRefresh }) {
   const { appointments, loading, load, create, update, updateStatus, remove, serviceLabel: legacyServiceLabel, statusBadge } =
     useAppointments()
-  const { clients: pets, ensureDirectory, loading: directoryLoading, error: directoryError, search: searchPets } = useClients({ syncPetshopDirectory: true })
+  const { clients: pets, ensureDirectory, loading: directoryLoading, directoryReady, error: directoryError, search: searchPets } = useClients({ syncPetshopDirectory: true })
   const loadPetshopServices = usePetshopServiceReader()
   const loadSubscriptions = useSubscriptionReader()
   const { activeTenantId, storeSettings } = useAuthCtx()
@@ -2184,6 +2258,7 @@ export default function AgendaPage({ setPage, onOpenPayment, selectedDate: contr
           onOpenDirectory={ensureDirectory}
           onRefreshDirectory={ensureDirectory ? () => ensureDirectory(true) : undefined}
           directoryLoading={directoryLoading}
+          directoryReady={directoryReady}
           directoryError={directoryError}
           appointments={appointments}
           slotCapacity={MANUAL_SLOT_CAPACITY}
