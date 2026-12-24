@@ -237,7 +237,9 @@ function byTenant(rows: MembershipRow[]): Map<string, MembershipRow> {
 }
 
 function authorizeDesiredScope(actor: Extract<ActorResolution, { ok: true }>, payload: ManagedPayload): Response | null {
+  // System/global scope has no tenant memberships to iterate. Authorize it explicitly.
   if (actor.platformAdmin) return null
+  if (payload.scopeModuleId === 'system') return json({ code: 'GLOBAL_ADMIN_REQUIRED' }, 403)
   const memberships = byTenant(actor.memberships)
   for (const tenantId of payload.tenantIds) {
     const actorRow = memberships.get(tenantId)
