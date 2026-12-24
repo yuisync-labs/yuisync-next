@@ -74,7 +74,11 @@ for (const device of [
             const style = getComputedStyle(node)
             let top = frame.top, bottom = frame.bottom
             for (let ancestor = node.parentElement; ancestor && ancestor !== wrapper; ancestor = ancestor.parentElement) {
-              if (/hidden|clip|auto|scroll/.test(getComputedStyle(ancestor).overflowY)) {
+              const ancestorStyle = getComputedStyle(ancestor)
+              // display:contents has no box; its computed overflow does not clip children.
+              // A zero rectangle here would falsely clip both names at page coordinate 0.
+              if (ancestorStyle.display === 'contents') continue
+              if (/hidden|clip|auto|scroll/.test(ancestorStyle.overflowY)) {
                 const clipping = ancestor.getBoundingClientRect()
                 top = Math.max(top, clipping.top)
                 bottom = Math.min(bottom, clipping.bottom)
@@ -95,8 +99,8 @@ for (const device of [
           const line = geometry[name]
           expect(line.width, `${row.id}/${name}: legible horizontal space`).toBeGreaterThan(10)
           expect(line.height + 1, `${row.id}/${name}: no half line`).toBeGreaterThanOrEqual(line.lineHeight)
-          expect(line.top + 1).toBeGreaterThanOrEqual(line.topLimit)
-          expect(line.bottom - 1).toBeLessThanOrEqual(line.bottomLimit)
+          expect(line.top + 1, `${row.id}/${name}: no clipping above`).toBeGreaterThanOrEqual(line.topLimit)
+          expect(line.bottom - 1, `${row.id}/${name}: no clipping below`).toBeLessThanOrEqual(line.bottomLimit)
           if (geometry.action) expect(intersect(line, geometry.action), `${row.id}/${name}: action collision`).toBe(false)
         }
         expect(geometry.pet.bottom - 1).toBeLessThanOrEqual(geometry.tutor.top)
