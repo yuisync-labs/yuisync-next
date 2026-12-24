@@ -263,8 +263,37 @@ export async function handleBetterAuthRequest(
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
+// This symbol is private to the server module and never comes from HTTP.
+// A fresh bindings wrapper is owned by exactly one native appointment dispatch.
+const appointmentRuntimeReader = Symbol('appointment-runtime-reader')
+type SessionRuntime = ReturnType<typeof createBetterAuthRuntime>
+type RequestScopedBindings = BetterAuthRuntimeBindings & {
+  [appointmentRuntimeReader]?: (request: Request) => SessionRuntime | undefined
+}
+export function withAppointmentRequestRuntime<T extends BetterAuthRuntimeBindings>(incoming: Request, bindings: T): T {
+  const { origin, pathname } = new URL(incoming.url)
+  if (!((incoming.method === 'POST' && /^\/api\/petshop\/appointments\/?$/.test(pathname))
+    || (incoming.method === 'PATCH' && /^\/api\/petshop\/appointments\/[^/]+\/?$/.test(pathname)))) return bindings
+  const headers = new Headers(incoming.headers)
+  const equalHeaders = (next: Headers) => {
+    for (const [key,value] of headers) if (next.get(key) !== value) return false
+    for (const [key] of next) if (!headers.has(key)) return false
+    return true
+  }
+  let runtime: SessionRuntime | undefined
+  // No cross-request state, no cached user, session or permissions. A child
+  // with changed origin or headers gets the ordinary fresh initialization.
+  const scoped = { ...bindings }
+  Object.defineProperty(scoped, appointmentRuntimeReader, {value: (next: Request) => {
+    if (new URL(next.url).origin !== origin || !equalHeaders(next.headers)) return undefined
+    return runtime ??= createBetterAuthRuntime(bindings, origin)
+  }})
+  return scoped
+}
+
 export async function getBetterAuthSession(request: Request, bindings: BetterAuthRuntimeBindings) {
   if (!isBetterAuthRuntimeEnabled(bindings) || getAuthDatabaseReadiness(bindings) !== 'configured') return null
-  const auth = createBetterAuthRuntime(bindings, new URL(request.url).origin)
+  const auth = (bindings as RequestScopedBindings)[appointmentRuntimeReader]?.(request)
+    ?? createBetterAuthRuntime(bindings, new URL(request.url).origin)
   return auth.api.getSession({ headers: request.headers })
 }

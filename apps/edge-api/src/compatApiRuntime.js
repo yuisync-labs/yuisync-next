@@ -128,9 +128,14 @@ async function resolveScope(request, env) {
   const session = await getBetterAuthSession(request, env)
   const userId = str(session?.user?.id)
   if (!userId) return { error: json({ code: 'UNAUTHENTICATED' }, 401) }
-  const principal = await env.DB.prepare("SELECT id FROM identity_principals WHERE provider='better-auth' AND subject=?1 AND status='active' LIMIT 1").bind(userId).first()
-  if (!principal?.id) return { error: json({ code: 'FORBIDDEN' }, 403) }
-  const membership = await env.DB.prepare("SELECT role,module_permissions_json FROM tenant_memberships WHERE tenant_id=?1 AND principal_id=?2 AND status='active' LIMIT 1").bind(tenantId, principal.id).first()
+  // One request-local lookup, not an authorization cache. Both the active
+  // identity and the active membership of this exact tenant are required.
+  const membership = await env.DB.prepare(`
+    SELECT p.id AS principal_id,m.role,m.module_permissions_json
+    FROM identity_principals p JOIN tenant_memberships m ON m.principal_id=p.id
+    WHERE p.provider='better-auth' AND p.subject=?1 AND p.status='active'
+      AND m.tenant_id=?2 AND m.status='active' LIMIT 1
+  `).bind(userId,tenantId).first()
   if (!membership) return { error: json({ code: 'FORBIDDEN' }, 403) }
   let allowed = membership.role === 'owner' || membership.role === 'admin'
   try {
@@ -138,7 +143,7 @@ async function resolveScope(request, env) {
     allowed ||= p['*'] === true || p[moduleId] === true || (p[moduleId] && typeof p[moduleId] === 'object')
   } catch {}
   if (!allowed) return { error: json({ code: 'FORBIDDEN' }, 403) }
-  return { scope: { tenantId, moduleId, principalId: String(principal.id), userId } }
+  return { scope: { tenantId, moduleId, principalId: String(membership.principal_id), userId } }
 }
 
 function filters(raw) { return Array.isArray(raw) ? raw.filter((x)=>x && typeof x === 'object') : [] }

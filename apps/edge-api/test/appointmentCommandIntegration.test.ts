@@ -524,6 +524,45 @@ describe('appointment command policy in workerd', () => {
       expect(cleared?.status).toBe(200)
       expect(await cleared!.json()).toMatchObject({ service: { min_weight_grams: null, max_weight_grams: null } })
       expect((await catalog(7000)).items).toHaveLength(1)
+
+      // Each decision still evaluates the active principal, membership, exact tenant
+      // and module on this request: no authorization survives a revocation.
+      const probe = (tenant: string, moduleId = 'petshop') =>
+        handleCompatApiRequest(new Request('https://edge.test/api/compat/query', {
+          method: 'POST', headers: { cookie, 'content-type':'application/json', 'x-tenant-id':tenant, 'x-module-id':moduleId },
+          body: JSON.stringify({ table:'appointments', action:'select', limit:1 }),
+        }),bindings())
+      expect((await probe('other-'+tenantId))?.status).toBe(403)
+      expect((await probe(tenantId,'anothermodule'))?.status).toBe(403)
+      await db.prepare("UPDATE tenant_memberships SET status='inactive' WHERE tenant_id=? AND principal_id=?").bind(tenantId,principalId).run()
+      expect((await probe(tenantId))?.status).toBe(403)
+      await db.prepare("UPDATE tenant_memberships SET status='active' WHERE tenant_id=? AND principal_id=?").bind(tenantId,principalId).run()
+      await db.prepare("UPDATE identity_principals SET status='inactive' WHERE id=?").bind(principalId).run()
+      expect((await probe(tenantId))?.status).toBe(403)
+      await db.prepare("UPDATE identity_principals SET status='active' WHERE id=?").bind(principalId).run()
+      expect((await probe(tenantId))?.status).toBe(200)
+
+      // A failed final registry write must leave a recoverable reservation and
+      // no half-published commercial metadata. Two concurrent valid replays may
+      // repair the same deterministic appointment, never a second appointment.
+      const partial = { ...basePayload, id:'partial-'+suffix, idempotency_key:'partial-'+suffix, scheduled_at:'2026-11-03T17:00:00Z' }
+      await db.prepare("CREATE TRIGGER fixture_deny_registry_final BEFORE UPDATE OF status ON appointment_command_registry WHEN NEW.status='completed' BEGIN SELECT RAISE(ABORT,'fixture: cannot finish'); END").run()
+      try {
+        const failed = await book(cookie,tenantId,partial)
+        expect(failed.status).toBe(500)
+        expect(await failed.json()).toMatchObject({code:'APPOINTMENT_SNAPSHOT_FAILED'})
+        expect(await db.prepare('SELECT status FROM appointment_command_registry WHERE tenant_id=? AND appointment_id=?').bind(tenantId,partial.id).first()).toEqual({status:'reserved'})
+        expect(await db.prepare('SELECT operation_key FROM appointments WHERE tenant_id=? AND id=?').bind(tenantId,partial.id).first()).toEqual({operation_key:null})
+      } finally {
+        await db.prepare('DROP TRIGGER fixture_deny_registry_final').run()
+      }
+      const replays = await Promise.all([book(cookie,tenantId,partial),book(cookie,tenantId,partial)])
+      expect(replays.map(response=>response.status)).toEqual([200,200])
+      for(const response of replays) expect(await response.json()).toMatchObject({data:{appointment_id:partial.id}})
+      expect(await db.prepare('SELECT count(*) AS n FROM appointments WHERE tenant_id=? AND id=?').bind(tenantId,partial.id).first()).toEqual({n:1})
+      expect(await db.prepare('SELECT count(*) AS n FROM appointment_services WHERE tenant_id=? AND appointment_id=?').bind(tenantId,partial.id).first()).toEqual({n:1})
+      expect(await db.prepare('SELECT status FROM appointment_command_registry WHERE tenant_id=? AND appointment_id=?').bind(tenantId,partial.id).first()).toEqual({status:'completed'})
+      expect((await book(cookie,tenantId,{...partial,scheduled_at:'2026-11-04T17:00:00Z'})).status).toBe(409)
     } finally {
       await db.prepare("DELETE FROM payments WHERE tenant_id=?1 AND module_id='petshop'").bind(tenantId).run()
       await db.prepare("DELETE FROM sale_items WHERE tenant_id=?1 AND module_id='petshop'").bind(tenantId).run()
