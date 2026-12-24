@@ -170,7 +170,27 @@ test('appointment booking uses caller idempotency key as operation identity and 
   assert.match(command, /INSERT OR IGNORE INTO appointment_command_registry/)
   assert.match(command, /IDEMPOTENCY_KEY_REUSED/)
   assert.match(command, /idempotent: true/)
-  assert.match(command, /completeBookingOperation/)
+  // Completion is a published registry state, not the name of a helper.
+  // The registry and all snapshot writes must be submitted atomically, once.
+  const snapshotsStart = command.indexOf('async function persistOperationalSnapshots(')
+  const snapshotsEnd = command.indexOf('async function delegateOperationalRpc(', snapshotsStart)
+  assert.ok(snapshotsStart >= 0 && snapshotsEnd > snapshotsStart)
+  const snapshots = command.slice(snapshotsStart, snapshotsEnd)
+  assert.match(snapshots, /statements\.push\(env\.DB!?\.prepare\(\`\s*UPDATE appointments\s+SET operation_key=/)
+  assert.match(snapshots, /statements\.push\(env\.DB!?\.prepare\(\`\s*UPDATE appointment_services\s+SET catalog_price_cents=/)
+  assert.match(snapshots, /if\s*\(operationKey && operationFingerprint\)\s*\{\s*statements\.push\(env\.DB!?\.prepare\(\`\s*UPDATE appointment_command_registry\s+SET status='completed',updated_at_ms=\?4\s+WHERE tenant_id=\?1 AND module_id=\?2 AND operation_key=\?3/)
+  const appointmentWrite = snapshots.indexOf('UPDATE appointments')
+  const serviceWrite = snapshots.indexOf('UPDATE appointment_services')
+  const completionWrite = snapshots.indexOf('UPDATE appointment_command_registry')
+  const batchWrite = snapshots.indexOf('await env.DB.batch(statements)')
+  assert.ok(appointmentWrite >= 0 && appointmentWrite < serviceWrite && serviceWrite < completionWrite && completionWrite < batchWrite,
+    'publish completion together with appointment and service snapshots')
+  assert.equal((snapshots.match(/env\.DB\.batch\s*\(/g) || []).length, 1)
+  assert.doesNotMatch(snapshots, /\.(?:run|first|all)\s*\(/)
+  assert.equal((command.match(/UPDATE\s+appointment_command_registry\s+SET\s+status\s*=\s*'completed'/gi) || []).length, 1,
+    'no independent completion write outside the snapshots batch')
+  assert.match(command, /if\s*\(!delegated\.ok\) return delegated\s+try\s*\{\s*await persistOperationalSnapshots\(/)
+  assert.match(command, /catch\s*\(error\)\s*\{[\s\S]{0,350}code:\s*'APPOINTMENT_SNAPSHOT_FAILED'/)
   assert.match(command, /PET_CLIENT_MISMATCH/)
   assert.match(command, /SERVICE_SPECIES_MISMATCH/)
   assert.match(command, /SERVICE_WEIGHT_MISMATCH/)
