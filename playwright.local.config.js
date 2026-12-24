@@ -6,6 +6,7 @@ export default defineConfig({
     '**/agenda-drag-semantic.spec.js',
     '**/agenda-appointment-panel.spec.js',
     '**/agenda-inline-payment.spec.js',
+    '**/agenda-compact-card.spec.js',
   ],
   forbidOnly: Boolean(process.env.CI),
   retries: 0,

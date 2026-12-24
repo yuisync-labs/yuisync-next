@@ -807,8 +807,8 @@ export function ApptModal({ appt, onClose, onCreate, onUpdate, onCompleted, onRe
                   className="w-full rounded-xl border border-amber-400/30 bg-amber-500/10 px-4 py-3 text-left flex items-center justify-between gap-3 hover:bg-amber-500/15 transition-colors"
                 >
                   <span className="min-w-0">
-                    <span className="block text-sm font-bold text-text truncate">{selectedPet.owner_name || 'Cliente sem nome'}</span>
-                    <span className="block text-xs text-muted truncate">
+                    <span className="block text-sm font-bold text-text [overflow-wrap:anywhere]">{selectedPet.owner_name || 'Cliente sem nome'}</span>
+                    <span className="block text-xs text-muted [overflow-wrap:anywhere]">
                       {selectedTutorPets.length > 1
                         ? `Pet selecionado: ${selectedPet.pet_name || 'sem nome'} · ${selectedTutorPets.length} pets no cadastro`
                         : [selectedPet.pet_name, selectedPet.breed || selectedPet.species, selectedPet.phone].filter(Boolean).join(' - ') || 'Cadastro sem pet informado'}
@@ -1303,12 +1303,13 @@ function KanbanCard({ appt, serviceLabel, statusBadge, onEdit, onStatus, onRecei
 
 // ── Página Principal ──────────────────────────────────────────────────────────
 const EMPTY_TRANSPORT_OPTIONS = []
-const AgendaTimelineCard = memo(function AgendaTimelineCard({ appt, assigned, serviceLabel, statusBadge, onEdit, onReceipt, transportOptions }) {
+const AgendaTimelineCard = memo(function AgendaTimelineCard({ appt, fit, assigned, serviceLabel, statusBadge, onEdit, onReceipt, transportOptions }) {
   const sb = statusBadge(appt.status)
   const billingPresentation = appointmentPackagePresentation(appt)
   return (
     <div
       data-yuisync-native-agenda-card="true"
+      data-yuisync-card-fit={fit}
       data-yuisync-native-appointment-id={String(appt.id)}
       data-yuisync-card-kind={billingPresentation.cardKind}
       data-yuisync-benefit-state={billingPresentation.benefitState || ''}
@@ -1322,7 +1323,7 @@ const AgendaTimelineCard = memo(function AgendaTimelineCard({ appt, assigned, se
         </div>
         <div className="yuisync-card-body min-w-0">
           <p className="yuisync-card-pet truncate text-xs font-bold text-text">{appt.pets?.pet_name || 'Pet'}</p>
-          <p className="yuisync-card-tutor truncate text-[11px] font-semibold text-text/90">Tutor: {appt.pets?.owner_name || 'Cliente'}</p>
+          <p className="yuisync-card-tutor truncate text-[11px] font-semibold text-text/90"><span className="yuisync-tutor-prefix">Tutor: </span>{appt.pets?.owner_name || 'Cliente'}</p>
           <div className="yuisync-card-service flex items-center justify-between gap-2 text-[10px] text-muted">
             <span className="truncate">{serviceLabel(appt)}</span>
             <AgendaBillingLabel appointment={appt} transportOptions={transportOptions}/>
@@ -1333,6 +1334,13 @@ const AgendaTimelineCard = memo(function AgendaTimelineCard({ appt, assigned, se
           </p>
         </div>
       </button>
+      {fit && (
+        <button type="button" data-yuisync-action="options" data-yuisync-drag-grip=""
+          aria-label="Opções do agendamento" aria-haspopup="dialog"
+          title="Opções do agendamento" className="yuisync-compact-options yuisync-resolved-action">
+          <span aria-hidden="true">•••</span>
+        </button>
+      )}
       {appt.status === 'concluido' && (
         <button
           type="button"
@@ -1392,8 +1400,8 @@ export const AgendaTimelineView = memo(function AgendaTimelineView({
     return map
   }, [appointments, isDaily])
 
-  const appointmentCard = (appt) => (
-    <AgendaTimelineCard key={appt.id} appt={appt} assigned={staffById.get(appt.responsible_staff_key)}
+  const appointmentCard = (appt, fit) => (
+    <AgendaTimelineCard key={appt.id} appt={appt} fit={fit} assigned={staffById.get(appt.responsible_staff_key)}
       serviceLabel={serviceLabel} statusBadge={statusBadge} onEdit={onEdit} onReceipt={onReceipt}
       transportOptions={transportOptions}/>
   )
@@ -1489,6 +1497,8 @@ export const AgendaTimelineView = memo(function AgendaTimelineView({
                     const top = ((startMinute - rangeStart) / DAILY_SLOT_MINUTES) * DAILY_ROW_HEIGHT + 2
                     const height = Math.max(34, ((endMinute - startMinute) / DAILY_SLOT_MINUTES) * DAILY_ROW_HEIGHT - 4)
                     const laneWidth = 100 / Math.max(1, laneCount)
+                    // Derive density from the existing rectangle. Do not measure the card or change its slot.
+                    const fit = height < 60 ? 'tiny' : height <= 68 ? 'short' : height <= 92 ? 'medium' : (height <= 116 || laneSpan < laneCount) ? 'stacked' : undefined
                     return (
                       <div
                         key={appt.id}
@@ -1501,7 +1511,7 @@ export const AgendaTimelineView = memo(function AgendaTimelineView({
                           width: `calc(${laneWidth * laneSpan}% - 8px)`,
                         }}
                       >
-                        {appointmentCard(appt)}
+                        {appointmentCard(appt, fit)}
                       </div>
                     )
                   })}
